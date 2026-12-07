@@ -2,7 +2,7 @@
 // Plain ES modules, no build step. Data + GitHub login via Supabase.
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { SUPABASE_URL, SUPABASE_ANON_KEY, APP_NAME, ENABLE_GITHUB } from './config.js';
-import { drawTeams, validateRules, drawBalanced, playerStrengths } from './draw.js?v=r241-20261123a'; // same version as index.html, so a phone never mixes old and new files
+import { drawTeams, validateRules, drawBalanced, playerStrengths } from './draw.js?v=r25-20261207a'; // same version as index.html, so a phone never mixes old and new files
 
 // Team names and colours are just for fun: they are stored on each game and never used for stats
 // (stats only know team 'A' / team 'B'). No name or colour chosen = the original Blue v Orange.
@@ -116,7 +116,8 @@ const state = {
 const ui = {
   draft: { date: today(), format: 6, selected: new Set(), teams: null, animate: false, rules: { together: [], apart: [] }, ruleType: 'together', rulePick: new Set() },
   sort: { key: 'wins', dir: -1 },
-  screamer: {}, // match id -> the player an organiser has tapped for the Screamer, before saving
+  screamer: {}, // (Release 2.2, no longer used)
+  gaw: {}, // Game awards box: match id -> { award, pick } while an organiser is choosing
   months: new Map(), // Matches page: which months are open (YYYY-MM -> true/false), while the app is open
   mfold: new Map(),  // a game's page: which boxes are open ('match id:box' -> true/false), while the app is open
   year: new Date().getFullYear(),
@@ -772,10 +773,24 @@ function bibsSection(m, roster, mine) {
     ${own && !cur.by_organiser ? `<button class="btn ghost small" style="margin-top:10px" data-act="bibs-undo" data-m="${m.id}">Undo</button>` : ''}
     ${mine && !own ? '<p class="muted small-text" style="margin:8px 0 0">Only the organiser can change it now.</p>' : ''}</section>`;
 }
-const screamerOf = (mid) => (state.matchAwards || []).find((r) => r.match_id === mid && r.award === 'screamer')?.player_id || null;
+// Game awards (Release 2.2 Screamer; 2.5 Bicycle kick and Header). key = match_awards.award; stat = playerSummary field.
+const GAME_AWARDS = [
+  { key: 'screamer', icon: '🚀', name: 'Screamer', many: 'Screamers', stat: 'screamers', what: 'the goal of the game' },
+  { key: 'bicycle', icon: '🚲', name: 'Bicycle kick', many: 'Bicycle kicks', stat: 'bicycles', what: 'a bicycle kick goal' },
+  { key: 'header', icon: 'header', name: 'Header', many: 'Headers', stat: 'headers', what: 'the header of the game' },
+];
+// The Header icon has no emoji, so it's a small drawing, stored as the icon name 'header'. icoHTML() shows any award icon
+// (an emoji, or the drawing); icoText() is for places that can only hold text, like WhatsApp messages.
+const HEADER_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><path d="M2 64c1.5-11 9.5-16.5 21-16.5S42.5 53 44 64z" fill="#1e63c6"/><path d="M16 45h13v6.5a6.5 6.5 0 0 1-13 0z" fill="#d9a57c"/><circle cx="23" cy="36" r="17" fill="#f2c29b"/><path d="M6.2 34C6 21 15 15.8 24.5 17c-1.6 3.4-5.2 6-10.2 6.8 1.4 3.8.1 8.6-3.8 10.8-1.9 1-3.6.7-4.3-.6z" fill="#5a3a22"/><path d="M39.6 37.5l3.2 1.8-3 1.6z" fill="#e8b089"/><circle cx="31.5" cy="34.5" r="2.2" fill="#2b1d14"/><path d="M31.5 43.5q3.2 1.6 6 0" fill="none" stroke="#8a4b2c" stroke-width="2" stroke-linecap="round"/><clipPath id="b"><circle cx="48" cy="18.5" r="13.5"/></clipPath><circle cx="48" cy="18.5" r="13.5" fill="#fff"/><g clip-path="url(#b)" fill="#1b1b1b"><path d="M48.0 13.5L52.8 17.0L50.9 22.5L45.1 22.5L43.2 17.0z"/><path d="M52.0 8.9L46.5 10.8L43.0 6.0L46.5 1.2L52.0 3.1zM58.3 19.4L54.9 14.6L58.3 9.9L63.9 11.7L63.9 17.6zM50.3 28.6L53.8 23.9L59.4 25.7L59.4 31.6L53.8 33.4zM39.1 23.9L44.7 25.7L44.7 31.6L39.1 33.4L35.7 28.6zM40.2 11.7L40.2 17.6L34.6 19.4L31.1 14.6L34.6 9.9z"/></g><circle cx="48" cy="18.5" r="13.5" fill="none" stroke="#1b1b1b" stroke-width="2"/><path d="M30 21.5l3.4 2.4M33.6 16.8l1.6 3.8M27.5 26.5l4 .8" stroke="#ffb703" stroke-width="2.4" stroke-linecap="round"/></svg>';
+const icoHTML = (icon) => (icon === 'header' ? `<span class="ico-img" role="img" aria-label="Header">${HEADER_SVG}</span>` : esc(icon));
+const icoText = (icon) => (icon === 'header' ? '⚽' : icon);
+const HEADER_IMG = new Image(); HEADER_IMG.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(HEADER_SVG.replace('<svg ', '<svg width="128" height="128" '));
+const gaOf = (mid, key) => (state.matchAwards || []).find((r) => r.match_id === mid && r.award === key)?.player_id || null;
+const screamerOf = (mid) => gaOf(mid, 'screamer');
+const awardsFor = (mid, pid) => GAME_AWARDS.filter((a) => gaOf(mid, a.key) === pid);
 const motmWinners = (m) => (m?.motm_closed ? new Set(state.motm.filter((r) => r.match_id === m.id && r.is_winner).map((r) => r.player_id)) : new Set());
 
-function pitchHTML(teamA, teamB, { animate = false, score = null, style = freshStyle(), goals = null, motm = null, links = false, screamer = null } = {}) {
+function pitchHTML(teamA, teamB, { animate = false, score = null, style = freshStyle(), goals = null, motm = null, links = false, gaMatch = null } = {}) {
   const me = myPlayer()?.id;
   const label = shortNames([...teamA, ...teamB]);
   const half = (team, ids) => {
@@ -787,7 +802,7 @@ function pitchHTML(teamA, teamB, { animate = false, score = null, style = freshS
     const html = shown.map((line) => `<div class="row">${line.map((id) => {
       const p = player(id);
       const i = ids.indexOf(id) * 2 + (team === 'B' ? 1 : 0);
-      return `<${links ? `a href="#/player/${id}"` : 'div'} class="tok ${team}${id === me ? ' me' : ''}" style="--i:${i}">${disc(p)}${motm?.has(id) ? '<span class="mo" title="Man of the match" aria-label="Man of the match">★</span>' : ''}${screamer && screamer === id ? '<span class="rk" title="Screamer" aria-label="Screamer">🚀</span>' : ''}${goals ? ballsHTML(goals[id]) : ''}<span class="nm">${esc(label[id])}</span></${links ? 'a' : 'div'}>`;
+      return `<${links ? `a href="#/player/${id}"` : 'div'} class="tok ${team}${id === me ? ' me' : ''}" style="--i:${i}">${disc(p)}${motm?.has(id) ? '<span class="mo" title="Man of the match" aria-label="Man of the match">★</span>' : ''}${gaMatch ? ((ga) => (ga.length ? `<span class="rks" title="${ga.map((a) => a.name).join(', ')}" aria-label="${ga.map((a) => a.name).join(', ')}">${ga.map((a) => `<span class="rk">${icoHTML(a.icon)}</span>`).join('')}</span>` : ''))(awardsFor(gaMatch, id)) : ''}${goals ? ballsHTML(goals[id]) : ''}<span class="nm">${esc(label[id])}</span></${links ? 'a' : 'div'}>`;
     }).join('')}</div>`).join('');
     const bd = style[team].badge;
     return `<div class="half ${team} tc-${style[team].colour}">${bd ? `<span class="half-mark" aria-hidden="true">${badgeSVG(bd, 150)}</span>` : ''}<span class="team-tag${bd ? ' has-badge' : ''}">${badgeSVG(bd, 24)}<span class="tt-name">${esc(tName(style, team))}</span></span>${html}</div>`;
@@ -849,7 +864,7 @@ async function viewMatch(id) {
   const pitch = pitchHTML(A.map((r) => r.player_id), B.map((r) => r.player_id), {
     score: done ? [m.score_a, m.score_b] : null, style: st,
     goals: done ? Object.fromEntries(roster.filter((r) => r.goals_recorded && r.goals > 0).map((r) => [r.player_id, r.goals])) : null,
-    motm: done ? motmWinners(m) : null, links: done && canSee('player_cards'), screamer: done ? screamerOf(id) : null,
+    motm: done ? motmWinners(m) : null, links: done && canSee('player_cards'), gaMatch: done ? id : null,
   });
 
   let scoreCard = '';
@@ -898,8 +913,8 @@ async function viewMatch(id) {
     const motmMeta = m.motm_closed ? (winners.length ? winners.join(', ') : 'No votes')
       : myVote ? TODO_META : mine && state.ballots.has(id) ? 'Your vote is in'
       : progress ? `${progress.voted} of ${progress.eligible} voted` : '';
-    const cur = done ? screamerOf(id) : null;
-    const scrMeta = cur ? pname(cur) : canManage(m) ? (state.matchAwardsMissing ? 'needs an update' : 'Optional') : '';
+    const gaGiven = done ? GAME_AWARDS.filter((a) => gaOf(id, a.key)) : [];
+    const scrMeta = gaGiven.length ? gaGiven.map((a) => `<span>${icoHTML(a.icon)} ${esc(pname(gaOf(id, a.key)))}</span>`).join(' · ') : metaJoin(canManage(m) ? (state.matchAwardsMissing ? 'needs an update' : 'Optional') : '');
     const r = matchRules(m);
     const nRules = (r?.together?.length || 0) + (r?.apart?.length || 0);
     const member = (pid) => !!player(pid)?.profile_id;
@@ -910,7 +925,7 @@ async function viewMatch(id) {
     scoreCard = matchFold(m, 'score', scoreCard, done ? `${m.score_a}–${m.score_b}` : TODO_META, !done);
     goalsCard = matchFold(m, 'goals', goalsCard, myGoals ? TODO_META : total ? `${logged} of ${plural(total, 'goal')}` : 'No goals', myGoals);
     motmCard = matchFold(m, 'motm', motmCard, metaJoin(motmMeta), myVote);
-    screamerCard = matchFold(m, 'screamer', screamerCard, metaJoin(scrMeta), !!state.matchAwardsMissing);
+    screamerCard = matchFold(m, 'screamer', screamerCard, scrMeta, !!state.matchAwardsMissing);
     if (done) {
       const bc = bibsOf(id), canSay = org || !!mine;
       const isLatest = bibsNow().latest?.id === id;
@@ -1023,7 +1038,7 @@ function shareText(m) {
   if (m.status === 'completed') t += `Final score: ${tName(st, 'A')} ${m.score_a} – ${m.score_b} ${tName(st, 'B')}\n\n`;
   const mw = [...motmWinners(m)].map(pname);
   if (mw.length) t += `⭐ Man of the match: ${mw.join(' & ')}\n\n`;
-  if (m.status === 'completed' && screamerOf(m.id)) t += `🚀 Screamer: ${pname(screamerOf(m.id))}\n\n`;
+  if (m.status === 'completed') { const ga = GAME_AWARDS.filter((a) => gaOf(m.id, a.key)).map((a) => `${icoText(a.icon)} ${a.name}: ${pname(gaOf(m.id, a.key))}`); if (ga.length) t += ga.join('\n') + '\n\n'; }
   const bib = m.status === 'completed' ? bibsOf(m.id)?.player_id : bibsNow().pid;
   if (bib && !state.bibsMissing) t += m.status === 'completed' ? `🎽 Bibs: ${pname(bib)} took them home\n\n` : `🎽 Bibs: ${pname(bib)} is bringing them\n\n`;
   t += `${pal(st.A.colour).emoji} *${tName(st, 'A')}*\n${list('A')}\n\n${pal(st.B.colour).emoji} *${tName(st, 'B')}*\n${list('B')}\n\n${lineupUrl(m)}`;
@@ -1222,7 +1237,7 @@ function shareCaption(m) {
   if (m.status === 'completed') t += `\nFinal score: ${tName(st, 'A')} ${m.score_a} – ${m.score_b} ${tName(st, 'B')}`;
   const mw = [...motmWinners(m)].map(pname);
   if (mw.length) t += `\n⭐ Man of the match: ${mw.join(' & ')}`;
-  if (m.status === 'completed' && screamerOf(m.id)) t += `\n🚀 Screamer: ${pname(screamerOf(m.id))}`;
+  if (m.status === 'completed') GAME_AWARDS.forEach((a) => { if (gaOf(m.id, a.key)) t += `\n${icoText(a.icon)} ${a.name}: ${pname(gaOf(m.id, a.key))}`; });
   const bib = m.status === 'completed' ? bibsOf(m.id)?.player_id : bibsNow().pid;
   if (bib && !state.bibsMissing) t += m.status === 'completed' ? `\n🎽 Bibs: ${pname(bib)} took them home` : `\n🎽 Bibs: ${pname(bib)} is bringing them`;
   return `${t}\n\n${lineupUrl(m)}`;
@@ -1268,26 +1283,35 @@ function goalRow(r, m) {
   return `<li>${disc(p)}<div class="who">${esc(p?.name)}${isMe ? '<small>You</small>' : (!p?.profile_id ? '<small>Guest</small>' : '')}</div>${right}</li>`;
 }
 
-// The Screamer: an optional game award the organiser who drew the game (or an admin) gives to one player
-// for the goal of the game. No Screamer means nothing is shown and nobody is told.
+// Game awards (Release 2.5): the Screamer, Bicycle kick and Header. Each is optional, one player per award per game,
+// given by the organiser who drew the game (or an admin): pick the award, then the player. Nothing given means nothing
+// shows for players and nobody is told.
 function screamerSection(m, roster) {
-  const cur = screamerOf(m.id);
+  const given = GAME_AWARDS.map((a) => ({ a, pid: gaOf(m.id, a.key) })).filter((x) => x.pid);
+  const link = (pid) => (canSee('player_cards') ? `<a href="#/player/${pid}">${esc(pname(pid))}</a>` : esc(pname(pid)));
+  const list = (manage) => (given.length ? `<ul class="plist ga-list">${given.map((x) =>
+    `<li>${disc(player(x.pid))}<div class="who">${link(x.pid)}<small>${icoHTML(x.a.icon)} ${esc(x.a.name)}${manage ? '' : `: ${esc(x.a.what)}, picked by the organiser`}</small></div></li>`).join('')}</ul>` : '');
   if (canManage(m)) {
     if (state.matchAwardsMissing) {
-      return isAdmin() ? '<section class="card"><h2>🚀 Screamer</h2><p class="small-text warn-note" style="margin:0">The Screamer needs a quick database update: run <b>supabase/migration_release_2_2.sql</b> in the Supabase SQL editor.</p></section>' : '';
+      return isAdmin() ? '<section class="card"><h2>🏅 Game awards</h2><p class="small-text warn-note" style="margin:0">Game awards need a quick database update: run <b>supabase/migration_release_2_2.sql</b>, then <b>migration_release_2_5.sql</b>, in the Supabase SQL editor.</p></section>' : '';
     }
-    const pick = ui.screamer[m.id] || cur;
-    return `<section class="card screamer"><h2>🚀 Screamer</h2>
-      <p class="muted small-text">${cur ? `${esc(pname(cur))} has the Screamer for this game. Pick someone else to change it, or remove it.` : 'Optional: pick the player who scored the goal of the game. If nobody did, just leave it. Nothing is sent and nobody is told.'}</p>
+    const st = (ui.gaw[m.id] ||= { award: 'screamer', pick: null });
+    const a = GAME_AWARDS.find((x) => x.key === st.award) || GAME_AWARDS[0];
+    const cur = gaOf(m.id, a.key), pick = st.pick || cur;
+    return `<section class="card screamer game-awards"><h2>🏅 Game awards</h2>
+      <p class="muted small-text">Optional: pick an award, then the player. Leave any that nobody earned. Nothing is sent and nobody is told.</p>
+      ${list(true)}
+      <div class="ga-tabs" role="group" aria-label="Which award">${GAME_AWARDS.map((x) =>
+        `<button type="button" data-act="gaw-award" data-m="${m.id}" data-k="${x.key}" aria-pressed="${x.key === a.key}">${icoHTML(x.icon)} ${esc(x.name)}${gaOf(m.id, x.key) ? ' ✓' : ''}</button>`).join('')}</div>
+      <p class="muted small-text" style="margin:12px 0 8px">${cur ? `<b>${esc(pname(cur))}</b> has the ${esc(a.name)}. Pick someone else to change it, or remove it.` : `Who scored ${esc(a.what)}?`}</p>
       <div class="vote-list">${roster.map((r) => {
         const p = player(r.player_id);
         return `<button data-act="screamer-pick" data-m="${m.id}" data-pid="${r.player_id}" aria-pressed="${pick === r.player_id}">${disc(p)}<span>${esc(p?.name)}</span></button>`;
       }).join('')}</div>
-      <div class="btn-row" style="margin:12px 0 0"><button class="btn" data-act="screamer-save" data-m="${m.id}" ${pick && pick !== cur ? '' : 'disabled'}>${cur ? 'Change the Screamer' : 'Give the Screamer'}</button>${cur ? `<button class="btn ghost" data-act="screamer-remove" data-m="${m.id}">Remove</button>` : ''}</div></section>`;
+      <div class="btn-row" style="margin:12px 0 0"><button class="btn" data-act="screamer-save" data-m="${m.id}" ${pick && pick !== cur ? '' : 'disabled'}>${cur ? `Change the ${esc(a.name)}` : `Give the ${icoHTML(a.icon)} ${esc(a.name)}`}</button>${cur ? `<button class="btn ghost" data-act="screamer-remove" data-m="${m.id}">Remove</button>` : ''}</div></section>`;
   }
-  if (!cur) return '';
-  const p = player(cur);
-  return `<section class="card"><h2>🚀 Screamer</h2><ul class="plist"><li>${disc(p)}<div class="who">${canSee('player_cards') ? `<a href="#/player/${cur}">${esc(p?.name)}</a>` : esc(p?.name)}<small>Goal of the game, picked by the organiser</small></div></li></ul></section>`;
+  if (!given.length) return '';
+  return `<section class="card game-awards"><h2>🏅 Game awards</h2>${list(false)}</section>`;
 }
 
 function motmSection(m, roster, mine, progress) {
@@ -1509,13 +1533,14 @@ function playerGames(pid, year = null) {
     return { m, r, f, a, res: f > a ? 'W' : f < a ? 'L' : 'D', goals: r.goals_recorded ? r.goals : 0,
       motm: state.motm.some((x) => x.match_id === m.id && x.player_id === pid && x.is_winner),
       screamer: screamerOf(m.id) === pid,
+      ga: awardsFor(m.id, pid).map((a) => a.key),
       votes: state.motm.find((x) => x.match_id === m.id && x.player_id === pid)?.votes || 0 };
   }).filter(Boolean).sort((x, y) => (y.m.played_on > x.m.played_on ? 1 : y.m.played_on < x.m.played_on ? -1 : 0));
 }
 function playerSummary(pid, year = null) {
   const g = playerGames(pid, year);
-  const s = { pid, games: g.length, w: 0, d: 0, l: 0, goals: 0, gf: 0, ga: 0, motm: 0, votes: 0, unbeaten: 0, clean: 0, screamers: 0 };
-  g.forEach((x) => { s[x.res.toLowerCase()]++; s.goals += x.goals; s.gf += x.f; s.ga += x.a; s.motm += x.motm ? 1 : 0; s.votes += x.votes; s.clean += x.a === 0 ? 1 : 0; s.screamers += x.screamer ? 1 : 0; });
+  const s = { pid, games: g.length, w: 0, d: 0, l: 0, goals: 0, gf: 0, ga: 0, motm: 0, votes: 0, unbeaten: 0, clean: 0, screamers: 0, bicycles: 0, headers: 0 };
+  g.forEach((x) => { s[x.res.toLowerCase()]++; s.goals += x.goals; s.gf += x.f; s.ga += x.a; s.motm += x.motm ? 1 : 0; s.votes += x.votes; s.clean += x.a === 0 ? 1 : 0; s.screamers += x.screamer ? 1 : 0; s.bicycles += x.ga.includes('bicycle') ? 1 : 0; s.headers += x.ga.includes('header') ? 1 : 0; });
   for (const x of g) { if (x.res === 'L') break; s.unbeaten++; }
   s.winPct = s.games ? Math.round((s.w / s.games) * 100) : 0;
   s.gpg = s.games ? s.goals / s.games : 0;
@@ -1559,6 +1584,8 @@ const MEASURES = {
   clean_sheets: { label: 'clean sheets (team let in none)', value: (s) => s.clean, fmt: (v) => plural(v, 'clean sheet') },
   unbeaten: { label: 'current unbeaten run', words: ['Longest', 'Shortest'], value: (s) => s.unbeaten, fmt: (v) => `${v} unbeaten` },
   screamers: { label: 'Screamers (the organiser\'s goal of the game)', value: (s) => s.screamers, fmt: (v) => `🚀 ${plural(v, 'Screamer')}` },
+  bicycle_kicks: { label: 'Bicycle kicks (picked by the organiser)', value: (s) => s.bicycles, fmt: (v) => `🚲 ${plural(v, 'Bicycle kick')}` },
+  headers: { label: 'Headers (picked by the organiser)', value: (s) => s.headers, fmt: (v) => plural(v, 'Header') },
 };
 // The standard awards (also used before the Release 2 SQL is run, and for "Back to the original").
 const STANDARD_AWARDS = [
@@ -1571,6 +1598,8 @@ const STANDARD_AWARDS = [
   { key: 'wall', name: 'The Wall', icon: '🧱', description: 'Fewest goals conceded per game by your team.', measure: 'conceded_per_game', direction: 'fewest', min_games: 5, min_value: null },
   { key: 'run', name: 'On Fire', icon: '🔥', description: 'Longest current unbeaten run (3 games or more).', measure: 'unbeaten', direction: 'most', min_games: 0, min_value: 3 },
   { key: 'screamer', name: 'Screamer', icon: '🚀', description: 'Most screamers: the organiser\'s pick of the goal of the game.', measure: 'screamers', direction: 'most', min_games: 0, min_value: 1 },
+  { key: 'bicycle', name: 'Bicycle kick', icon: '🚲', description: 'Most bicycle kick goals, picked by the organiser.', measure: 'bicycle_kicks', direction: 'most', min_games: 0, min_value: 1 },
+  { key: 'header', name: 'Header', icon: 'header', description: 'Most headed goals, picked by the organiser.', measure: 'headers', direction: 'most', min_games: 0, min_value: 1 },
 ].map((a, i) => ({ ...a, id: null, builtin: true, enabled: true, sort: (i + 1) * 10 }));
 const awardList = () => state.awards || STANDARD_AWARDS;
 const awardRule = (a) => {
@@ -1602,12 +1631,12 @@ const ballsInline = (n) => (n <= 2 ? '⚽'.repeat(n) : `⚽×${n}`);
 const earlyNote = (n, who) => (n >= SETTLE_GAMES ? '' : `<p class="early-note"><span><b>Early form:</b> based on ${plural(n, 'game')}${who ? ` for ${esc(who)}` : ''} this season. Cards settle after ${SETTLE_GAMES} games.</span>
   <span class="settle" aria-label="${n} of ${SETTLE_GAMES} games"><i style="--p:${Math.min(n, SETTLE_GAMES) / SETTLE_GAMES}" aria-hidden="true"></i>${n} of ${SETTLE_GAMES}</span></p>`);
 
-// The rocket on a player card: how many Screamers this season (nothing at 0, 🚀 at 1, 🚀 x2 and so on).
+// A game award on a player card: how many this season (nothing at 0, 🚀 at 1, 🚀 x2 and so on), one chip per award.
 // Unlike award chips it shows for everyone who has one, not just the leader; the leader's has a gold edge.
-function rocketChip(n, lead) {
+function rocketChip(n, lead, a = GAME_AWARDS[0]) {
   if (!n) return '';
-  const label = `${plural(n, 'Screamer')} this season${lead ? ', the most in the group' : ''}`;
-  const inner = `🚀${n > 1 ? `<b>x${n}</b>` : ''}`;
+  const label = `${plural(n, a.name)} this season${lead ? ', the most in the group' : ''}`;
+  const inner = `${icoHTML(a.icon)}${n > 1 ? `<b>x${n}</b>` : ''}`;
   return canSee('awards')
     ? `<a class="award-chip rocket${lead ? ' lead' : ''}" href="#/awards" title="${label}" aria-label="${label}">${inner}</a>`
     : `<span class="award-chip rocket${lead ? ' lead' : ''}" title="${label}" aria-label="${label}">${inner}</span>`;
@@ -1620,8 +1649,8 @@ function viewPlayer(pid) {
   const s = playerSummary(pid, y), all = playerSummary(pid, null);
   const isMe = myPlayer()?.id === pid;
   const allHeld = canSee('awards') ? awardResults(y).filter((x) => x.holders.includes(pid)) : [];
-  const held = allHeld.filter((x) => x.a.key !== 'screamer'); // the rocket chip covers the Screamer award
-  const leadsScreamer = allHeld.some((x) => x.a.key === 'screamer');
+  const held = allHeld.filter((x) => !GAME_AWARDS.some((g) => g.key === x.a.key)); // the counted chips cover the game awards
+  const leads = new Set(allHeld.map((x) => x.a.key));
   const { best, nemesis } = partnerships(pid, y);
   const games = playerGames(pid, y);
   const tile = (v, l) => `<div class="tile"><b>${v}</b><span>${l}</span></div>`;
@@ -1631,7 +1660,7 @@ function viewPlayer(pid) {
   return `<a class="back" href="#/stats">← Stats</a>${previewNote('player_cards')}
   <div class="prof-head">${disc(p)}<div><h1>${esc(p.name)}</h1>
     <p class="muted" style="margin:0">${isMe ? 'You' : p.profile_id ? 'Member' : 'Guest'} · ${plural(all.games, 'game')} all time</p></div></div>
-  ${held.length || s.screamers ? `<div class="award-chips">${rocketChip(s.screamers, leadsScreamer)}${held.map((x) => `<a class="award-chip" href="#/awards">${esc(x.a.icon)} ${esc(x.a.name)}${x.provisional ? ' (provisional)' : ''}</a>`).join('')}</div>` : ''}
+  ${held.length || GAME_AWARDS.some((a) => s[a.stat]) ? `<div class="award-chips">${GAME_AWARDS.map((a) => rocketChip(s[a.stat], leads.has(a.key), a)).join('')}${held.map((x) => `<a class="award-chip" href="#/awards">${icoHTML(x.a.icon)} ${esc(x.a.name)}${x.provisional ? ' (provisional)' : ''}</a>`).join('')}</div>` : ''}
   ${yearPicker()}
   ${s.games ? `${earlyNote(s.games)}<section class="card"><div class="tiles">
       ${tile(s.games, 'Games')}${tile(`${s.w}-${s.d}-${s.l}`, 'W-D-L')}${tile(`${s.winPct}%`, 'Win rate')}
@@ -1643,7 +1672,7 @@ function viewPlayer(pid) {
       const st = matchStyle(x.m);
       return `<li><a class="game-link" href="#/match/${x.m.id}">${resPill(x.res)}<div class="who">${esc(fmtShort(x.m.played_on))} · ${x.f}–${x.a}
         <small>${esc(tName(st, x.r.team))} · ${x.m.format}-a-side</small></div>
-        <span class="gx">${x.goals ? ballsInline(x.goals) : ''}${x.motm ? '<span class="star" aria-label="Man of the match">★</span>' : ''}${x.screamer ? '<span class="rk" aria-label="Screamer">🚀</span>' : ''}</span></a></li>`;
+        <span class="gx">${x.goals ? ballsInline(x.goals) : ''}${x.motm ? '<span class="star" aria-label="Man of the match">★</span>' : ''}${x.ga.map((k) => GAME_AWARDS.find((a) => a.key === k)).map((a) => `<span class="rk" aria-label="${a.name}">${icoHTML(a.icon)}</span>`).join('')}</span></a></li>`;
     }).join('')}</ul></section>`
     : `<div class="card empty"><h2>No games in ${y}</h2><p>${esc(p.name)} hasn't played a finished game this season.</p></div>`}`;
 }
@@ -1660,7 +1689,7 @@ function viewAwards() {
   <h1>Awards</h1>${canSee('season_picture') || isAdmin() ? `<div class="btn-row award-actions">${canSee('season_picture') ? '<button class="btn ghost small" data-act="season-pic">📸 Season picture</button>' : ''}${isAdmin() ? '<a class="btn ghost small" href="#/awards/edit">Edit awards</a>' : ''}</div>` : ''}${yearPicker()}
   <p class="muted small-text" style="margin:-6px 0 14px">Worked out from every finished game in ${y}. Ties share the award.${canSee('player_cards') ? ' Tap a name for their player card.' : ''}</p>
   ${rows.length ? `<div class="awards">${rows.map(({ a, holders, value, provisional }) => `<section class="card award">
-    <div class="award-icon" aria-hidden="true">${esc(a.icon)}</div>
+    <div class="award-icon" aria-hidden="true">${icoHTML(a.icon)}</div>
     <div class="award-body"><h2>${esc(a.name)}${provisional ? '<span class="prov">Provisional</span>' : ''}</h2>
       <p class="muted small-text">${esc(a.description)}${a.min_games ? ` Needs ${plural(a.min_games, 'game')}.` : ''}</p>
       ${holders.length ? `${holderList(holders)}<p class="award-val">${esc(MEASURES[a.measure].fmt(value))}</p>
@@ -1670,13 +1699,13 @@ function viewAwards() {
 }
 
 /* ------------------------------------------------- editing awards (admins) */
-const AWARD_ICONS = ['🏆', '🥇', '⚽', '⭐', '👑', '🔥', '🎯', '🧱', '🧤', '🍀', '💐', '🗓️', '🚀', '💪', '🐐', '🥄', '🐢', '⚡'];
+const AWARD_ICONS = ['🏆', '🥇', '⚽', '⭐', '👑', '🔥', '🎯', '🧱', '🧤', '🍀', '💐', '🗓️', '🚀', '🚲', 'header', '💪', '🐐', '🥄', '🐢', '⚡'];
 function awardForm(a) {
   const d = a || { name: '', icon: '🏆', description: '', measure: 'goals', direction: 'most', min_games: 0 };
   return `<form data-form="award" data-id="${a?.id || ''}" class="award-form">
     <h3>${a ? `Edit ${esc(a.name)}` : 'Your own award'}</h3>
     <span class="lbl">Icon</span>
-    <div class="ico-pick" role="group" aria-label="Pick an icon">${AWARD_ICONS.map((e) => `<button type="button" data-act="award-ico" data-e="${e}" aria-pressed="${e === d.icon}" aria-label="Use ${e}">${e}</button>`).join('')}</div>
+    <div class="ico-pick" role="group" aria-label="Pick an icon">${AWARD_ICONS.map((e) => `<button type="button" data-act="award-ico" data-e="${e}" aria-pressed="${e === d.icon}" aria-label="Use ${e === 'header' ? 'the Header picture' : e}">${icoHTML(e)}</button>`).join('')}</div>
     <label class="field"><span>Or type your own (any emoji)</span><input type="text" id="aw-icon" maxlength="8" value="${esc(d.icon)}" autocomplete="off"></label>
     <label class="field"><span>Name</span><input type="text" id="aw-name" maxlength="40" value="${esc(d.name)}" placeholder="e.g. Wooden Spoon" autocomplete="off" required></label>
     <label class="field"><span>What it's for (optional)</span><input type="text" id="aw-desc" maxlength="140" value="${esc(d.description)}" placeholder="e.g. Most defeats this season." autocomplete="off"></label>
@@ -1695,7 +1724,7 @@ function viewAwardsEdit() {
   return `<a class="back" href="#/awards">← Awards</a><h1>Edit awards</h1>
   <p class="muted small-text" style="margin:-4px 0 14px">These awards are for the games you draw here. Winners are worked out from saved games, so any change shows straight away, past seasons included.</p>
   ${locked ? '<p class="small-text warn-note">Editing awards needs a quick database update: run <b>supabase/migration_release_2.sql</b> in the Supabase SQL editor. Until then the standard awards are used.</p>' : ''}
-  <section class="card"><ul class="plist award-list">${list.map((a) => `<li class="wrap"><span class="award-ico" aria-hidden="true">${esc(a.icon)}</span>
+  <section class="card"><ul class="plist award-list">${list.map((a) => `<li class="wrap"><span class="award-ico" aria-hidden="true">${icoHTML(a.icon)}</span>
       <div class="who">${esc(a.name)}${a.enabled ? '' : ' <span class="badge">Off</span>'}<small>${esc(awardRule(a))}</small></div>
       ${locked ? '' : `<div class="acts"><button class="btn ghost small" data-act="award-edit" data-id="${a.id}">Edit</button>
         <button class="btn ghost small" data-act="award-toggle" data-id="${a.id}" data-v="${a.enabled ? 0 : 1}">${a.enabled ? 'Switch off' : 'Switch on'}</button></div>`}
@@ -1746,7 +1775,7 @@ async function buildSeasonImage(y) {
     const t = top0 + i * rowH, h = rowH - 20;
     x.fillStyle = '#ffffff'; box(40, t, W - 80, h, 22); x.fill();
     x.strokeStyle = '#d6dde5'; x.lineWidth = 2; x.stroke();
-    x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillStyle = '#14213d'; x.font = `60px ${B}`; x.fillText(r.a.icon, 120, t + h / 2 + 4);
+    x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillStyle = '#14213d'; x.font = `60px ${B}`; if (r.a.icon === 'header' && HEADER_IMG.complete && HEADER_IMG.naturalWidth) x.drawImage(HEADER_IMG, 120 - 34, t + h / 2 - 34, 68, 68); else x.fillText(icoText(r.a.icon), 120, t + h / 2 + 4);
     x.textBaseline = 'alphabetic'; x.textAlign = 'left';
     x.fillStyle = '#2f7d4e'; x.font = `700 38px ${D}`; x.fillText(fit(r.a.name.toUpperCase() + (r.provisional ? ' (PROVISIONAL)' : ''), W - 260), 190, t + 52);
     const val = MEASURES[r.a.measure].fmt(r.value);
@@ -1762,7 +1791,7 @@ async function buildSeasonImage(y) {
 function seasonCaption(y) {
   const f = seasonFacts(y);
   let t = `🏆 *${APP_NAME}* – ${y} season awards\n${plural(f.games, 'game')} · ${plural(f.goals, 'goal')}`;
-  f.rows.forEach((r) => { t += `\n${r.a.icon} ${r.a.name}: ${r.holders.map(pname).join(' & ')}${r.provisional ? ' (provisional)' : ''}`; });
+  f.rows.forEach((r) => { t += `\n${icoText(r.a.icon)} ${r.a.name}: ${r.holders.map(pname).join(' & ')}${r.provisional ? ' (provisional)' : ''}`; });
   return t;
 }
 
@@ -2324,6 +2353,8 @@ const actions = {
         draw_rules: matchRules(m) ? [...(matchRules(m).together || []).map((g) => ruleText('together', g)), ...(matchRules(m).apart || []).map((g) => ruleText('apart', g))] : [],
         man_of_the_match: state.motm.filter((r) => r.match_id === m.id && r.is_winner).map((r) => pname(r.player_id)),
         screamer: screamerOf(m.id) ? pname(screamerOf(m.id)) : null,
+        bicycle_kick: gaOf(m.id, 'bicycle') ? pname(gaOf(m.id, 'bicycle')) : null,
+        header: gaOf(m.id, 'header') ? pname(gaOf(m.id, 'header')) : null,
         bibs: bibsOf(m.id) ? pname(bibsOf(m.id).player_id) : null,
         lineup: rosterOf(m.id).map((r) => ({ player: pname(r.player_id), team: tName(matchStyle(m), r.team), goals: r.goals_recorded ? r.goals : null })),
       })),
@@ -2390,22 +2421,28 @@ const actions = {
     const cast = document.querySelector(`button[data-act="cast-vote"][data-m="${matchId}"]`);
     if (cast) cast.disabled = false;
   },
+  'gaw-award'(el) { // which game award the organiser is giving
+    const st = (ui.gaw[el.dataset.m] ||= { award: 'screamer', pick: null });
+    st.award = el.dataset.k; st.pick = null;
+    route(true);
+  },
   'screamer-pick'(el) {
-    const mid = el.dataset.m;
-    ui.screamer[mid] = el.dataset.pid;
+    const mid = el.dataset.m, st = (ui.gaw[mid] ||= { award: 'screamer', pick: null });
+    st.pick = el.dataset.pid;
     // like the vote list: update the buttons in place rather than redrawing the page
     el.closest('.vote-list')?.querySelectorAll('button[data-act="screamer-pick"]').forEach((b) => b.setAttribute('aria-pressed', String(b === el)));
     const give = document.querySelector(`button[data-act="screamer-save"][data-m="${mid}"]`);
-    if (give) give.disabled = el.dataset.pid === screamerOf(mid);
+    if (give) give.disabled = el.dataset.pid === gaOf(mid, st.award);
   },
   async 'screamer-save'(el) {
-    const mid = el.dataset.m, pid = ui.screamer[mid];
+    const mid = el.dataset.m, st = ui.gaw[mid], pid = st?.pick;
     if (!pid) return;
+    const a = GAME_AWARDS.find((x) => x.key === st.award) || GAME_AWARDS[0];
     await busy(el, async () => {
-      const { error } = await sb.rpc('set_match_award', { p_match: mid, p_award: 'screamer', p_player: pid });
-      if (error) throw error;
-      delete ui.screamer[mid];
-      toast(`🚀 Screamer: ${pname(pid)}`);
+      const { error } = await sb.rpc('set_match_award', { p_match: mid, p_award: a.key, p_player: pid });
+      if (error) throw /Unknown award/.test(error.message || '') ? new Error(`The ${a.name} needs a quick database update: run supabase/migration_release_2_5.sql`) : error;
+      st.pick = null;
+      toast(`${icoText(a.icon)} ${a.name}: ${pname(pid)}`);
       await refresh();
     });
   },
@@ -2446,12 +2483,13 @@ const actions = {
     });
   },
   async 'screamer-remove'(el) {
-    const mid = el.dataset.m;
+    const mid = el.dataset.m, st = (ui.gaw[mid] ||= { award: 'screamer', pick: null });
+    const a = GAME_AWARDS.find((x) => x.key === st.award) || GAME_AWARDS[0];
     await busy(el, async () => {
-      const { error } = await sb.rpc('set_match_award', { p_match: mid, p_award: 'screamer', p_player: null });
+      const { error } = await sb.rpc('set_match_award', { p_match: mid, p_award: a.key, p_player: null });
       if (error) throw error;
-      delete ui.screamer[mid];
-      toast('Screamer removed');
+      st.pick = null;
+      toast(`${a.name} removed`);
       await refresh();
     });
   },

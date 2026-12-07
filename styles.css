@@ -531,3 +531,20 @@ details.mbox .fold-body > :first-child { margin-top: 0; }
 .team-ed { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); } .team-ed h3 { margin: 0 0 10px; }
 .te-top { display: flex; align-items: flex-end; gap: 12px; }
 .te-top .tdot { width: 56px; height: 56px; }
+
+/* game awards (Release 2.5): one box, pick the award then the player; several icons share one badge on the pitch */
+.ga-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.ga-tabs button { min-height: 44px; padding: 0 14px; border-radius: 99px; border: 2px solid var(--line); background: var(--card); color: var(--ink); font: 600 15px var(--body); cursor: pointer; }
+.ga-tabs button[aria-pressed="true"] { border-color: var(--btn); background: var(--btn); color: var(--on-btn); }
+.ga-list { margin-top: 8px; }
+
+/* game awards on the pitch: one small round badge each, in a row that overlaps a little (Release 2.5, 7 Dec) */
+.tok .rks { position: absolute; top: 24px; left: calc(50% + 11px); display: flex; z-index: 2; white-space: nowrap; pointer-events: none; }
+.tok .rks .rk { position: relative; top: auto; left: auto; width: 22px; height: 22px; font-size: 12px; flex: none; }
+.tok .rks .rk + .rk { margin-left: -7px; }
+@media (min-width: 700px) { .tok .rks { top: 31px; left: calc(50% + 14px); } .tok .rks .rk { width: 24px; height: 24px; font-size: 13px; } }
+/* the drawn Header icon sits like an emoji */
+.ico-img { display: inline-block; width: 1.15em; height: 1.15em; vertical-align: -.2em; line-height: 0; }
+.ico-img svg { width: 100%; height: 100%; display: block; }
+.tok .rk .ico-img { width: 15px; height: 15px; vertical-align: 0; }
+.award-icon .ico-img, .award-list .award-ico .ico-img { width: 1em; height: 1em; }
