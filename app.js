@@ -2,7 +2,7 @@
 // Plain ES modules, no build step. Data + GitHub login via Supabase.
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { SUPABASE_URL, SUPABASE_ANON_KEY, APP_NAME, ENABLE_GITHUB } from './config.js';
-import { drawTeams, validateRules, drawBalanced, playerStrengths } from './draw.js?v=r25-20261207a'; // same version as index.html, so a phone never mixes old and new files
+import { drawTeams, validateRules, drawBalanced, playerStrengths } from './draw.js?v=r251-20261207a'; // same version as index.html, so a phone never mixes old and new files
 
 // Team names and colours are just for fun: they are stored on each game and never used for stats
 // (stats only know team 'A' / team 'B'). No name or colour chosen = the original Blue v Orange.
@@ -1299,7 +1299,7 @@ function screamerSection(m, roster) {
     const a = GAME_AWARDS.find((x) => x.key === st.award) || GAME_AWARDS[0];
     const cur = gaOf(m.id, a.key), pick = st.pick || cur;
     return `<section class="card screamer game-awards"><h2>🏅 Game awards</h2>
-      <p class="muted small-text">Optional: pick an award, then the player. Leave any that nobody earned. Nothing is sent and nobody is told.</p>
+      <p class="muted small-text">Optional: Pick an award and assign to a player. Only award if the criteria are met.</p>
       ${list(true)}
       <div class="ga-tabs" role="group" aria-label="Which award">${GAME_AWARDS.map((x) =>
         `<button type="button" data-act="gaw-award" data-m="${m.id}" data-k="${x.key}" aria-pressed="${x.key === a.key}">${icoHTML(x.icon)} ${esc(x.name)}${gaOf(m.id, x.key) ? ' ✓' : ''}</button>`).join('')}</div>
