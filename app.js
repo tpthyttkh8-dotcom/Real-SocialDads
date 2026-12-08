@@ -2,7 +2,7 @@
 // Plain ES modules, no build step. Data + GitHub login via Supabase.
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { SUPABASE_URL, SUPABASE_ANON_KEY, APP_NAME, ENABLE_GITHUB } from './config.js';
-import { drawTeams, validateRules, drawBalanced, playerStrengths } from './draw.js?v=r251-20261207a'; // same version as index.html, so a phone never mixes old and new files
+import { drawTeams, validateRules, drawBalanced, playerStrengths } from './draw.js?v=r26-20261208a'; // same version as index.html, so a phone never mixes old and new files
 
 // Team names and colours are just for fun: they are stored on each game and never used for stats
 // (stats only know team 'A' / team 'B'). No name or colour chosen = the original Blue v Orange.
@@ -357,11 +357,15 @@ async function loadAll() {
   state.homeMissing = !!hs.error; // migration_home_screen.sql not run yet
   // Release 2 (migration_release_2.sql): feature switches and the award list. Before the SQL is run,
   // features stay admin-only previews and the standard awards are used.
-  const [fx, aw, seen, gaw, gbib, gteam] = await Promise.all([sb.from('app_features').select('key, enabled'), sb.from('awards').select('*').order('sort').order('created_at'),
+  const [fx, aw, seen, gaw, gbib, gteam, gog] = await Promise.all([sb.from('app_features').select('key, enabled'), sb.from('awards').select('*').order('sort').order('created_at'),
     isAdmin() ? sb.from('last_seen').select('user_id, last_at, via, device') : Promise.resolve({ data: null }),
     sb.from('match_awards').select('match_id, award, player_id'),
     sb.from('match_bibs').select('match_id, player_id, by_organiser, set_at'),
-    sb.from('saved_teams').select('id, name, colour, badge, sort').order('sort').order('created_at')]);
+    sb.from('saved_teams').select('id, name, colour, badge, sort').order('sort').order('created_at'),
+    sb.from('match_own_goals').select('id, match_id, for_team, player_id, added_by')]);
+  // Release 2.6 (migration_release_2_6.sql): own goals. Before the SQL is run, nothing shows.
+  state.ogMissing = !!gog.error;
+  state.ownGoals = gog.data || [];
   // Release 2.4 (migration_release_2_4.sql): saved teams with badges. Before the SQL is run, New game works as before.
   state.teamsMissing = !!gteam.error;
   state.teams = gteam.data || [];
@@ -788,9 +792,13 @@ const HEADER_IMG = new Image(); HEADER_IMG.src = 'data:image/svg+xml;charset=utf
 const gaOf = (mid, key) => (state.matchAwards || []).find((r) => r.match_id === mid && r.award === key)?.player_id || null;
 const screamerOf = (mid) => gaOf(mid, 'screamer');
 const awardsFor = (mid, pid) => GAME_AWARDS.filter((a) => gaOf(mid, a.key) === pid);
+// Own goals (Release 2.6): for_team is the team it counts for; player_id the opponent who scored it (or null)
+const ogsOf = (mid) => (state.ownGoals || []).filter((r) => r.match_id === mid);
+const ogTeam = (mid, team) => ogsOf(mid).filter((r) => r.for_team === team).length;
+const ogBy = (mid, pid) => ogsOf(mid).filter((r) => r.player_id === pid).length;
 const motmWinners = (m) => (m?.motm_closed ? new Set(state.motm.filter((r) => r.match_id === m.id && r.is_winner).map((r) => r.player_id)) : new Set());
 
-function pitchHTML(teamA, teamB, { animate = false, score = null, style = freshStyle(), goals = null, motm = null, links = false, gaMatch = null } = {}) {
+function pitchHTML(teamA, teamB, { animate = false, score = null, style = freshStyle(), goals = null, motm = null, links = false, gaMatch = null, ogs = null } = {}) {
   const me = myPlayer()?.id;
   const label = shortNames([...teamA, ...teamB]);
   const half = (team, ids) => {
@@ -802,7 +810,7 @@ function pitchHTML(teamA, teamB, { animate = false, score = null, style = freshS
     const html = shown.map((line) => `<div class="row">${line.map((id) => {
       const p = player(id);
       const i = ids.indexOf(id) * 2 + (team === 'B' ? 1 : 0);
-      return `<${links ? `a href="#/player/${id}"` : 'div'} class="tok ${team}${id === me ? ' me' : ''}" style="--i:${i}">${disc(p)}${motm?.has(id) ? '<span class="mo" title="Man of the match" aria-label="Man of the match">★</span>' : ''}${gaMatch ? ((ga) => (ga.length ? `<span class="rks" title="${ga.map((a) => a.name).join(', ')}" aria-label="${ga.map((a) => a.name).join(', ')}">${ga.map((a) => `<span class="rk">${icoHTML(a.icon)}</span>`).join('')}</span>` : ''))(awardsFor(gaMatch, id)) : ''}${goals ? ballsHTML(goals[id]) : ''}<span class="nm">${esc(label[id])}</span></${links ? 'a' : 'div'}>`;
+      return `<${links ? `a href="#/player/${id}"` : 'div'} class="tok ${team}${id === me ? ' me' : ''}" style="--i:${i}">${disc(p)}${motm?.has(id) ? '<span class="mo" title="Man of the match" aria-label="Man of the match">★</span>' : ''}${gaMatch ? ((ga) => (ga.length ? `<span class="rks" title="${ga.map((a) => a.name).join(', ')}" aria-label="${ga.map((a) => a.name).join(', ')}">${ga.map((a) => `<span class="rk">${icoHTML(a.icon)}</span>`).join('')}</span>` : ''))(awardsFor(gaMatch, id)) : ''}${goals ? ballsHTML(goals[id]) : ''}${ogs?.[id] ? `<span class="og" title="${plural(ogs[id], 'own goal')}" aria-label="${plural(ogs[id], 'own goal')}">OG${ogs[id] > 1 ? `×${ogs[id]}` : ''}</span>` : ''}<span class="nm">${esc(label[id])}</span></${links ? 'a' : 'div'}>`;
     }).join('')}</div>`).join('');
     const bd = style[team].badge;
     return `<div class="half ${team} tc-${style[team].colour}">${bd ? `<span class="half-mark" aria-hidden="true">${badgeSVG(bd, 150)}</span>` : ''}<span class="team-tag${bd ? ' has-badge' : ''}">${badgeSVG(bd, 24)}<span class="tt-name">${esc(tName(style, team))}</span></span>${html}</div>`;
@@ -864,6 +872,7 @@ async function viewMatch(id) {
   const pitch = pitchHTML(A.map((r) => r.player_id), B.map((r) => r.player_id), {
     score: done ? [m.score_a, m.score_b] : null, style: st,
     goals: done ? Object.fromEntries(roster.filter((r) => r.goals_recorded && r.goals > 0).map((r) => [r.player_id, r.goals])) : null,
+    ogs: done ? Object.fromEntries(roster.map((r) => [r.player_id, ogBy(id, r.player_id)]).filter(([, n]) => n)) : null,
     motm: done ? motmWinners(m) : null, links: done && canSee('player_cards'), gaMatch: done ? id : null,
   });
 
@@ -884,9 +893,9 @@ async function viewMatch(id) {
   let goalsCard = '';
   if (done) {
     const team = (t, rows, score) => {
-      const logged = rows.filter((r) => r.goals_recorded).reduce((s, r) => s + r.goals, 0);
+      const logged = rows.filter((r) => r.goals_recorded).reduce((s, r) => s + r.goals, 0) + ogTeam(m.id, t);
       return `<div class="sub-h tc-${st[t].colour}"><i class="tdot"></i>${esc(tName(st, t))}<small>${logged} of ${score} goals accounted for</small></div>
-        <ul class="plist">${rows.map((r) => goalRow(r, m)).join('')}</ul>`;
+        <ul class="plist">${rows.map((r) => goalRow(r, m)).join('')}</ul>${ownGoalsBlock(m, t, rows, t === 'A' ? B : A, (Number(score) || 0) - logged, mine)}`;
     };
     goalsCard = `<section class="card"><h2>Goals</h2>
       <p class="muted small-text">${org ? 'Players add their own goals. As this is your game, you can fill in for anyone.' : mine ? 'Add the goals you scored. The organiser who drew this game can fill in for anyone.' : 'Each player records their own goals.'}</p>
@@ -906,7 +915,7 @@ async function viewMatch(id) {
   // fold each box: a short summary on the right, and open if there's something for you to do
   {
     const total = (Number(m.score_a) || 0) + (Number(m.score_b) || 0);
-    const logged = roster.filter((r) => r.goals_recorded).reduce((s, r) => s + (Number(r.goals) || 0), 0);
+    const logged = roster.filter((r) => r.goals_recorded).reduce((s, r) => s + (Number(r.goals) || 0), 0) + ogsOf(id).length;
     const myGoals = done && mine && !mine.goals_recorded;
     const myVote = done && mine && !m.motm_closed && !state.ballots.has(id);
     const winners = [...motmWinners(m)].map(pname);
@@ -1039,6 +1048,7 @@ function shareText(m) {
   const mw = [...motmWinners(m)].map(pname);
   if (mw.length) t += `⭐ Man of the match: ${mw.join(' & ')}\n\n`;
   if (m.status === 'completed') { const ga = GAME_AWARDS.filter((a) => gaOf(m.id, a.key)).map((a) => `${icoText(a.icon)} ${a.name}: ${pname(gaOf(m.id, a.key))}`); if (ga.length) t += ga.join('\n') + '\n\n'; }
+  if (m.status === 'completed') { const og = ogsOf(m.id).map((r) => `OG: ${r.player_id ? pname(r.player_id) : 'not sure who'} (for ${tName(st, r.for_team)})`); if (og.length) t += og.join('\n') + '\n\n'; }
   const bib = m.status === 'completed' ? bibsOf(m.id)?.player_id : bibsNow().pid;
   if (bib && !state.bibsMissing) t += m.status === 'completed' ? `🎽 Bibs: ${pname(bib)} took them home\n\n` : `🎽 Bibs: ${pname(bib)} is bringing them\n\n`;
   t += `${pal(st.A.colour).emoji} *${tName(st, 'A')}*\n${list('A')}\n\n${pal(st.B.colour).emoji} *${tName(st, 'B')}*\n${list('B')}\n\n${lineupUrl(m)}`;
@@ -1238,6 +1248,7 @@ function shareCaption(m) {
   const mw = [...motmWinners(m)].map(pname);
   if (mw.length) t += `\n⭐ Man of the match: ${mw.join(' & ')}`;
   if (m.status === 'completed') GAME_AWARDS.forEach((a) => { if (gaOf(m.id, a.key)) t += `\n${icoText(a.icon)} ${a.name}: ${pname(gaOf(m.id, a.key))}`; });
+  if (m.status === 'completed') ogsOf(m.id).forEach((r) => { t += `\nOG: ${r.player_id ? pname(r.player_id) : 'not sure who'} (for ${tName(st, r.for_team)})`; });
   const bib = m.status === 'completed' ? bibsOf(m.id)?.player_id : bibsNow().pid;
   if (bib && !state.bibsMissing) t += m.status === 'completed' ? `\n🎽 Bibs: ${pname(bib)} took them home` : `\n🎽 Bibs: ${pname(bib)} is bringing them`;
   return `${t}\n\n${lineupUrl(m)}`;
@@ -1265,7 +1276,22 @@ function shareSection(m) {
 function teamGoalsRecorded(matchId, team, excludePlayerId = null) {
   return rosterOf(matchId)
     .filter((r) => r.team === team && r.player_id !== excludePlayerId && r.goals_recorded)
-    .reduce((sum, r) => sum + (Number(r.goals) || 0), 0);
+    .reduce((sum, r) => sum + (Number(r.goals) || 0), 0) + ogTeam(matchId, team);
+}
+
+// Own goals (Release 2.6) for one team in a finished game's Goals box: scored by the other team's players into their
+// own net, so they count for this team. Anyone who played can add one; whoever added it or the organiser can remove it.
+function ownGoalsBlock(m, t, rows, opp, room, mine) {
+  if (state.ogMissing) return '';
+  const st = matchStyle(m), ogs = ogsOf(m.id).filter((r) => r.for_team === t);
+  const canAdd = canManage(m) || !!mine, uid = state.session?.user?.id;
+  if (!ogs.length && !canAdd) return '';
+  const list = ogs.length ? `<ul class="og-list">${ogs.map((r) => `<li><span class="og-tag">OG</span><span class="og-who">${r.player_id ? esc(pname(r.player_id)) : 'Not sure who'}</span>${
+    canManage(m) || (uid && r.added_by === uid) ? `<button class="btn ghost small" data-act="og-remove" data-id="${r.id}" aria-label="Remove this own goal">Remove</button>` : ''}</li>`).join('')}</ul>` : '';
+  const add = canAdd && room > 0 ? `<div class="og-add"><select id="og-${m.id}-${t}" aria-label="Who scored the own goal for ${esc(tName(st, t))}">
+      <option value="">Who scored it?</option>${opp.map((r) => `<option value="${r.player_id}">${esc(pname(r.player_id))}</option>`).join('')}<option value="none">Not sure who</option></select>
+      <button class="btn small" data-act="og-add" data-m="${m.id}" data-t="${t}">Add own goal</button></div>` : '';
+  return `<div class="og-block"><div class="og-head">Own goals for ${esc(tName(st, t))}<small>scored by ${esc(tName(st, t === 'A' ? 'B' : 'A'))} into their own net</small></div>${list}${add}</div>`;
 }
 
 function goalRow(r, m) {
@@ -1534,13 +1560,14 @@ function playerGames(pid, year = null) {
       motm: state.motm.some((x) => x.match_id === m.id && x.player_id === pid && x.is_winner),
       screamer: screamerOf(m.id) === pid,
       ga: awardsFor(m.id, pid).map((a) => a.key),
+      og: ogBy(m.id, pid),
       votes: state.motm.find((x) => x.match_id === m.id && x.player_id === pid)?.votes || 0 };
   }).filter(Boolean).sort((x, y) => (y.m.played_on > x.m.played_on ? 1 : y.m.played_on < x.m.played_on ? -1 : 0));
 }
 function playerSummary(pid, year = null) {
   const g = playerGames(pid, year);
-  const s = { pid, games: g.length, w: 0, d: 0, l: 0, goals: 0, gf: 0, ga: 0, motm: 0, votes: 0, unbeaten: 0, clean: 0, screamers: 0, bicycles: 0, headers: 0 };
-  g.forEach((x) => { s[x.res.toLowerCase()]++; s.goals += x.goals; s.gf += x.f; s.ga += x.a; s.motm += x.motm ? 1 : 0; s.votes += x.votes; s.clean += x.a === 0 ? 1 : 0; s.screamers += x.screamer ? 1 : 0; s.bicycles += x.ga.includes('bicycle') ? 1 : 0; s.headers += x.ga.includes('header') ? 1 : 0; });
+  const s = { pid, games: g.length, w: 0, d: 0, l: 0, goals: 0, gf: 0, ga: 0, motm: 0, votes: 0, unbeaten: 0, clean: 0, screamers: 0, bicycles: 0, headers: 0, ownGoals: 0 };
+  g.forEach((x) => { s[x.res.toLowerCase()]++; s.goals += x.goals; s.gf += x.f; s.ga += x.a; s.motm += x.motm ? 1 : 0; s.votes += x.votes; s.clean += x.a === 0 ? 1 : 0; s.screamers += x.screamer ? 1 : 0; s.bicycles += x.ga.includes('bicycle') ? 1 : 0; s.headers += x.ga.includes('header') ? 1 : 0; s.ownGoals += x.og; });
   for (const x of g) { if (x.res === 'L') break; s.unbeaten++; }
   s.winPct = s.games ? Math.round((s.w / s.games) * 100) : 0;
   s.gpg = s.games ? s.goals / s.games : 0;
@@ -1586,6 +1613,7 @@ const MEASURES = {
   screamers: { label: 'Screamers (the organiser\'s goal of the game)', value: (s) => s.screamers, fmt: (v) => `🚀 ${plural(v, 'Screamer')}` },
   bicycle_kicks: { label: 'Bicycle kicks (picked by the organiser)', value: (s) => s.bicycles, fmt: (v) => `🚲 ${plural(v, 'Bicycle kick')}` },
   headers: { label: 'Headers (picked by the organiser)', value: (s) => s.headers, fmt: (v) => plural(v, 'Header') },
+  own_goals: { label: 'Own goals', value: (s) => s.ownGoals, fmt: (v) => plural(v, 'own goal') },
 };
 // The standard awards (also used before the Release 2 SQL is run, and for "Back to the original").
 const STANDARD_AWARDS = [
@@ -1666,13 +1694,13 @@ function viewPlayer(pid) {
       ${tile(s.games, 'Games')}${tile(`${s.w}-${s.d}-${s.l}`, 'W-D-L')}${tile(`${s.winPct}%`, 'Win rate')}
       ${tile(s.goals, 'Goals')}${tile(s.motm, 'MOTM')}${tile(`${s.gpg.toFixed(1)}`, 'Goals a game')}</div>
       <div class="form-row"><span class="muted small-text">Form</span>${s.form.map(resPill).join('')}<span class="muted small-text">latest first</span></div>
-      <p class="muted small-text" style="margin:10px 0 0">Team goals for/against: ${s.gf} / ${s.ga} (${s.gfpg.toFixed(1)} / ${s.gapg.toFixed(1)} a game). Man of the match votes received: ${s.votes}.</p></section>
+      <p class="muted small-text" style="margin:10px 0 0">Team goals for/against: ${s.gf} / ${s.ga} (${s.gfpg.toFixed(1)} / ${s.gapg.toFixed(1)} a game). Man of the match votes received: ${s.votes}.${s.ownGoals ? ` Own goals: ${s.ownGoals}.` : ''}</p></section>
     <section class="card"><h2>Partnerships</h2><ul class="plist">${pairLine(best, 'Best teammate', true)}${pairLine(nemesis, 'Nemesis', false)}</ul></section>
     <section class="card"><h2>Games in ${y}</h2><ul class="plist games-list">${games.map((x) => {
       const st = matchStyle(x.m);
       return `<li><a class="game-link" href="#/match/${x.m.id}">${resPill(x.res)}<div class="who">${esc(fmtShort(x.m.played_on))} · ${x.f}–${x.a}
         <small>${esc(tName(st, x.r.team))} · ${x.m.format}-a-side</small></div>
-        <span class="gx">${x.goals ? ballsInline(x.goals) : ''}${x.motm ? '<span class="star" aria-label="Man of the match">★</span>' : ''}${x.ga.map((k) => GAME_AWARDS.find((a) => a.key === k)).map((a) => `<span class="rk" aria-label="${a.name}">${icoHTML(a.icon)}</span>`).join('')}</span></a></li>`;
+        <span class="gx">${x.goals ? ballsInline(x.goals) : ''}${x.og ? `<span class="og-tag" aria-label="${plural(x.og, 'own goal')}">OG${x.og > 1 ? `×${x.og}` : ''}</span>` : ''}${x.motm ? '<span class="star" aria-label="Man of the match">★</span>' : ''}${x.ga.map((k) => GAME_AWARDS.find((a) => a.key === k)).map((a) => `<span class="rk" aria-label="${a.name}">${icoHTML(a.icon)}</span>`).join('')}</span></a></li>`;
     }).join('')}</ul></section>`
     : `<div class="card empty"><h2>No games in ${y}</h2><p>${esc(p.name)} hasn't played a finished game this season.</p></div>`}`;
 }
@@ -2355,6 +2383,7 @@ const actions = {
         screamer: screamerOf(m.id) ? pname(screamerOf(m.id)) : null,
         bicycle_kick: gaOf(m.id, 'bicycle') ? pname(gaOf(m.id, 'bicycle')) : null,
         header: gaOf(m.id, 'header') ? pname(gaOf(m.id, 'header')) : null,
+        own_goals: ogsOf(m.id).map((r) => ({ for_team: r.for_team === 'A' ? 'team_a' : 'team_b', scored_by: r.player_id ? pname(r.player_id) : null })),
         bibs: bibsOf(m.id) ? pname(bibsOf(m.id).player_id) : null,
         lineup: rosterOf(m.id).map((r) => ({ player: pname(r.player_id), team: tName(matchStyle(m), r.team), goals: r.goals_recorded ? r.goals : null })),
       })),
@@ -2374,6 +2403,24 @@ const actions = {
       const { error } = await sb.rpc('set_score', { p_match: el.dataset.m, p_a: a, p_b: b });
       if (error) throw error;
       toast('Score saved');
+      await refresh();
+    });
+  },
+  async 'og-add'(el) {
+    const mid = el.dataset.m, t = el.dataset.t, v = document.getElementById(`og-${mid}-${t}`)?.value;
+    if (!v) return toast('Choose who scored the own goal, or Not sure who', true);
+    await busy(el, async () => {
+      const { error } = await sb.rpc('add_own_goal', { p_match: mid, p_for_team: t, p_player: v === 'none' ? null : v });
+      if (error) throw error;
+      toast(v === 'none' ? 'Own goal added' : `Own goal added: ${pname(v)}`);
+      await refresh();
+    });
+  },
+  async 'og-remove'(el) {
+    await busy(el, async () => {
+      const { error } = await sb.rpc('remove_own_goal', { p_id: el.dataset.id });
+      if (error) throw error;
+      toast('Own goal removed');
       await refresh();
     });
   },

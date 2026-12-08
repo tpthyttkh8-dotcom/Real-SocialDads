@@ -548,3 +548,13 @@ details.mbox .fold-body > :first-child { margin-top: 0; }
 .ico-img svg { width: 100%; height: 100%; display: block; }
 .tok .rk .ico-img { width: 15px; height: 15px; vertical-align: 0; }
 .award-icon .ico-img, .award-list .award-ico .ico-img { width: 1em; height: 1em; }
+
+/* own goals (Release 2.6) */
+.tok .og { position: absolute; top: 24px; right: calc(50% + 11px); padding: 1px 5px; border-radius: 999px; background: #c62828; color: #fff; border: 2px solid #fff; box-shadow: 0 1px 3px rgba(0,0,0,.35); font: 800 10px/1.4 var(--body); letter-spacing: .02em; white-space: nowrap; z-index: 2; }
+@media (min-width: 700px) { .tok .og { top: 31px; right: calc(50% + 14px); font-size: 11px; } }
+.og-tag { display: inline-block; padding: 1px 6px; border-radius: 999px; background: #c62828; color: #fff; font: 800 11px/1.5 var(--body); margin-left: 4px; vertical-align: 1px; }
+.og-block { margin: 6px 0 18px; padding: 10px 12px; border-radius: 12px; background: var(--field, rgba(0,0,0,.04)); border: 1px dashed var(--line); }
+.og-head { font-weight: 600; font-size: 15px; } .og-head small { display: block; color: var(--muted); font-weight: 400; font-size: 13px; }
+.og-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+.og-list li { display: flex; align-items: center; gap: 8px; } .og-list .og-tag { margin: 0; } .og-who { flex: 1; min-width: 0; }
+.og-add { display: flex; gap: 8px; margin-top: 10px; } .og-add select { flex: 1; min-width: 0; } .og-add .btn { flex: none; }
