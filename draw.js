@@ -108,11 +108,12 @@ export function drawTeams(ids, format, rules = { together: [], apart: [] }, name
 // How much a one-goal difference in expected strength moves the chance of winning (a logistic scale, in goals).
 const WIN_SCALE = 2;
 // Pulls every strength towards average (0). Higher = players need more games before they stand out.
-const SHRINK = 3;
+// 5 from 9 Dec 2026 (was 3): with few games, one big result was moving players too far.
+const SHRINK = 5;
 // Older games count for less: a game this many days old counts half as much as one played today.
 const HALF_LIFE_DAYS = 180;
 // A big win counts as this many goals at most, so one 12-1 doesn't decide everything.
-const MAX_GD = 6;
+const MAX_GD = 4; // 4 from 9 Dec 2026 (was 6): a thrashing counts only a little more than a clear win
 
 // games: [{ A: [ids], B: [ids], scoreA, scoreB, date: 'YYYY-MM-DD' }] (completed games only)
 // Returns a Map of player id -> strength, in goals per game compared with an average player (0).
