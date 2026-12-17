@@ -365,6 +365,7 @@ Needs `supabase/migration_release_2.sql`.
 - **Release 2.5** (5 Dec 2026): game awards: Bicycle kick 🚲 and Header (a drawn icon) alongside the Screamer, in one Game awards box. One small SQL file.
 - **Release 2.5.1** (7 Dec 2026): new wording at the top of the Game awards box. App files only.
 - **Release 2.6** (8 Dec 2026): own goals. One small SQL file.
+- **Release 2.7** (17 Dec 2026): admins can close a season once its last game is in (Admin → Season); awards become final and On Fire goes to the longest unbeaten run of the season. Plus notifications: line-up, full time, and the man of the match and game awards (needs the `push` Edge Function; see RELEASE-2.7.md).
 - **Release 2.6.1** (9 Dec 2026): Balanced teams settles more calmly: a game's margin counts up to 4 goals (was 6) and ratings are pulled a little more towards average (5, was 3). draw.js, app.js and index.html.
 - **Release 2.1 (7 Nov 2026):** the Matches list grouped by month, with older months folded away. App files only.
 - **Pre-release (21 Oct 2026):** Admin setting for who can see draw rules (everyone / organisers and admins / nobody). Needs `migration_rules_visibility.sql`.

@@ -2,7 +2,7 @@
 // Plain ES modules, no build step. Data + GitHub login via Supabase.
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { SUPABASE_URL, SUPABASE_ANON_KEY, APP_NAME, ENABLE_GITHUB } from './config.js';
-import { drawTeams, validateRules, drawBalanced, playerStrengths } from './draw.js?v=r261-20261209a'; // same version as index.html, so a phone never mixes old and new files
+import { drawTeams, validateRules, drawBalanced, playerStrengths } from './draw.js?v=r27-20261217b'; // same version as index.html, so a phone never mixes old and new files
 
 // Team names and colours are just for fun: they are stored on each game and never used for stats
 // (stats only know team 'A' / team 'B'). No name or colour chosen = the original Blue v Orange.
@@ -244,6 +244,108 @@ function homeHowTo() { // Profile page: always available, with the other phone's
   </section>`;
 }
 
+/* ------------------------------------------------- notifications (Release 2.7, the same as TeamSorted's) */
+// Short messages to people's phones: teams are out, full time (add your goals and vote), and the man of the match
+// and game awards once voting closes. An admin makes the keys and sets them live (Admin → Notifications); each person
+// turns them on for their own phone (Profile → Notifications, or the card on Matches). The sending is done by the
+// Supabase Edge Function "push", which asks the database who should get what (push_claim / push_targets).
+const b64u = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64u = (t) => Uint8Array.from(atob(String(t).replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+// This phone's notifications. (The preview swaps in a pretend version: window.__demoPush.)
+const PUSH = window.__demoPush || {
+  supported: () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window,
+  permission: () => (window.Notification ? Notification.permission : 'denied'),
+  async current() { if (!this.supported()) return null; const reg = await navigator.serviceWorker.getRegistration(); return reg ? reg.pushManager.getSubscription() : null; },
+  async on(key) {
+    const reg = await navigator.serviceWorker.register('sw.js'); await navigator.serviceWorker.ready;
+    if ((await Notification.requestPermission()) !== 'granted') throw new Error(`Notifications weren't allowed. You can allow them for ${APP_NAME} in your phone's settings.`);
+    const old = await reg.pushManager.getSubscription();
+    if (old && b64u(old.options?.applicationServerKey || []) !== key) await old.unsubscribe(); // made with keys that have since been replaced
+    return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: unb64u(key) });
+  },
+  async off() { const sub = await this.current(); if (sub) await sub.unsubscribe(); return sub; },
+};
+// tapping a notification while the app is open: go to that game
+try { navigator.serviceWorker?.addEventListener('message', (e) => { if (e.data?.open != null) location.hash = String(e.data.open).replace(/^#?/, '#'); }); } catch { /* no service worker here */ }
+const pushKey = () => state.settings?.push_public_key || '';
+const notifyLive = () => !state.pushMissing && !!pushKey() && state.settings?.notify_live === 'on';
+const notifyKindOn = (k) => (state.settings?.['notify_' + k] || 'on') === 'on';
+async function savePushSub(sub) {
+  const j = sub?.toJSON?.() || {}, d = deviceInfo();
+  if (!j.endpoint || !j.keys?.p256dh || !j.keys?.auth) return;
+  const { error } = await sb.rpc('save_push_subscription', { p_endpoint: j.endpoint, p_p256dh: j.keys.p256dh, p_auth: j.keys.auth, p_device: d.os === 'ios' ? (d.ipad ? 'iPad' : 'iPhone') : d.os === 'android' ? 'Android' : 'Computer' });
+  if (error) console.error(error);
+}
+// on | off | blocked (in the phone's settings) | needs-home (iPhone, not opened from the Home Screen) | unsupported | not-set-up (no keys yet)
+function pushStatus() {
+  if (state.pushMissing || !pushKey()) return 'not-set-up';
+  if (!PUSH.supported()) { const d = deviceInfo(); return d.os === 'ios' && !d.standalone ? 'needs-home' : 'unsupported'; }
+  if (PUSH.permission() === 'denied') return 'blocked';
+  return state.pushSub ? 'on' : 'off';
+}
+// Tell the push function something has happened. The database decides who (if anyone) hears about it, and only ever once.
+function pushNotify(kind, ref) {
+  if (!notifyLive() || !notifyKindOn(kind)) return;
+  try { sb.functions.invoke('push', { body: { kind, ref } }).catch(() => {}); } catch { /* notifications are a nice-to-have: never block the app */ }
+}
+const NOTIFY_KINDS = [
+  ['teams_out', 'Line-up', 'When the teams are saved, to everyone playing, with the team they\'re in (and a reminder for whoever has the bibs).'],
+  ['full_time', 'Full time', 'When the final score goes in, to everyone who played: add your goals and vote for man of the match.'],
+  ['motm_result', 'Man of the match and game awards', 'When voting closes, to everyone: the man of the match and any game awards (Screamer, Bicycle kick, Header) given by then.'],
+];
+const PUSH_LATER = 'rsd_push_later';
+const pushLater = () => { try { return +localStorage.getItem(PUSH_LATER) > Date.now(); } catch { return false; } };
+function pushCard() { // Matches: one small card, only when notifications are live and this phone could have them
+  if (!notifyLive() || pushLater()) return '';
+  const st = pushStatus();
+  if (st !== 'off' && st !== 'needs-home') return '';
+  return `<section class="card push-card"><div><b>🔔 Get told when the teams are out</b>
+      <p class="muted small-text">${st === 'off' ? 'And when it\'s time to add your goals and vote, and who got man of the match. On this phone only.' : `On iPhone, add ${esc(APP_NAME)} to your home screen first, then turn notifications on from the icon.`}</p></div>
+    <div class="btn-row" style="margin:8px 0 0">${st === 'off' ? '<button class="btn small" data-act="push-on">Turn on</button>' : '<a class="btn small" href="#/me">How to add it</a>'}<button class="btn ghost small" data-act="push-later">Not now</button></div></section>`;
+}
+function pushProfileCard() {
+  if (state.pushMissing || (!notifyLive() && !isAdmin())) return '';
+  const st = pushStatus();
+  if (st === 'not-set-up') return '';
+  const live = NOTIFY_KINDS.filter(([k]) => notifyKindOn(k)).map(([, n]) => n.toLowerCase());
+  const body = {
+    on: `<p class="small-text"><b>On for this phone.</b></p><div class="btn-row" style="margin:0"><button class="btn ghost small" data-act="push-test">Send me a test</button><button class="btn ghost small" data-act="push-off">Turn off on this phone</button></div>`,
+    off: '<button class="btn block" data-act="push-on">Turn on notifications</button><p class="muted small-text" style="margin:8px 0 0">Your phone will ask you to allow them. It\'s for this phone only: turn them on again on any other phone or computer you use.</p>',
+    blocked: `<p class="small-text warn-note" style="margin:0">Notifications are blocked for ${esc(APP_NAME)} in this phone's settings. Allow them there, then come back here.</p>`,
+    'needs-home': `<p class="small-text" style="margin:0">On iPhone and iPad, notifications only work once ${esc(APP_NAME)} is on your home screen. Add it (the steps are further down this page), open it from the icon, then come back here.</p>`,
+    unsupported: '<p class="small-text muted" style="margin:0">This browser can\'t show notifications. Try Chrome on Android, or the home-screen app on iPhone.</p>',
+  }[st];
+  return `<section class="card" id="push-me"><div class="rowhead"><h2>Notifications</h2><span class="count${st === 'on' ? ' ok' : ''}">${st === 'on' ? 'On' : 'Off'}</span></div>
+    <p class="muted small-text">${notifyLive() ? (live.length ? `${esc(APP_NAME)} sends: ${esc(live.join(', '))}.` : 'No notifications are switched on at the moment.') : 'Not live yet: only you (an admin) see this. Set them live in Admin → Notifications.'}</p>${body}</section>`;
+}
+function notifyFold() { // Admin → Notifications: the keys (once), live on/off, and which ones go out
+  if (state.pushMissing) return fold('notify', 'Notifications', 'Needs a database update', '<p class="small-text warn-note" style="margin:0">Notifications need a quick database update: run <b>supabase/migration_release_2_7.sql</b> in the Supabase SQL editor.</p>');
+  const key = pushKey(), k = ui.pushKeys, st = pushStatus();
+  if (k || !key) {
+    return fold('notify', 'Notifications', k ? 'Keys made' : 'Not set up yet', `<p class="muted small-text">Short messages to people's phones when the teams are out, at full time, and when the man of the match is in. Setting up is a one-off: make the keys here, then add them and the <b>push</b> function in Supabase (RELEASE-2.7.md has the steps).</p>
+      ${k ? `<p class="small-text"><b>Keys made.</b> Put these two into Supabase → Edge Functions → Secrets, then add the <b>push</b> function. The private key is shown this once: it isn't kept anywhere else.</p>
+        <label class="field"><span>VAPID_PUBLIC_KEY</span><textarea class="nudge-text" readonly rows="2" onfocus="this.select()">${esc(k.pub)}</textarea></label>
+        <label class="field"><span>VAPID_PRIVATE_KEY (keep it secret)</span><textarea class="nudge-text" readonly rows="2" onfocus="this.select()">${esc(k.priv)}</textarea></label>
+        <div class="btn-row" style="margin:0"><button class="btn small" data-act="push-keys-copy">Copy both</button><button class="btn ghost small" data-act="push-keys-done">I've saved them</button></div>`
+      : '<button class="btn" data-act="push-keys-make">Make the notification keys</button>'}`, !!k);
+  }
+  const live = notifyLive();
+  const on = Object.keys(state.pushPeople || {}).filter((id) => state.profiles.some((p) => p.id === id && p.is_approved)).length;
+  const members = state.profiles.filter((p) => p.is_approved).length;
+  return fold('notify', 'Notifications', live ? 'Live' : 'Off', `<p class="muted small-text">Short messages to people's phones. Each person turns them on for themselves, on each phone (Profile → Notifications). On iPhone that needs ${esc(APP_NAME)} on the home screen.</p>
+    <ul class="plist"><li class="wrap feature-row"><div class="who">Notifications <span class="badge ${live ? 'win' : ''}">${live ? 'Live' : 'Off'}</span><small>${live ? 'Everyone is offered them, and the ones switched on below go out.' : 'Nothing is sent and nobody is asked, until you set them live.'}</small></div>
+      <div class="acts"><button class="btn ${live ? 'ghost' : ''} small" data-act="notify-set" data-k="notify_live" data-v="${live ? 'off' : 'on'}">${live ? 'Switch off' : 'Set live'}</button></div></li>
+    ${NOTIFY_KINDS.map(([kk, name, who]) => `<li class="wrap feature-row"><div class="who">${name} <span class="badge ${notifyKindOn(kk) ? 'win' : ''}">${notifyKindOn(kk) ? 'On' : 'Off'}</span><small>${esc(who)}</small></div>
+      <div class="acts"><button class="btn ghost small" data-act="notify-set" data-k="notify_${kk}" data-v="${notifyKindOn(kk) ? 'off' : 'on'}">${notifyKindOn(kk) ? 'Switch off' : 'Switch on'}</button></div></li>`).join('')}</ul>
+    <p class="muted small-text"><b>${on} of ${members}</b> members have them on (Admin → Members shows who). Each one is sent once: changing a score later doesn't send it again, and whoever saves the teams or the score isn't sent one for it.</p>
+    <div class="btn-row" style="margin:0">${st === 'on' ? '<button class="btn ghost small" data-act="push-test">Send me a test</button>' : '<a class="btn ghost small" href="#/me">Turn them on for your phone</a>'}<button class="btn ghost small" data-act="push-keys-make">Make new keys</button></div>`);
+}
+function pushTag(p) { // Admin → Members: who has notifications on
+  if (state.pushMissing || !pushKey() || !state.pushPeople) return '';
+  const d = state.pushPeople[p.id];
+  return d ? `<small class="seen">🔔 Notifications on · ${esc([...new Set(d)].join(', '))}</small>` : '';
+}
+
 // When the app is opened from the home-screen icon, note the phone type and the date so admins can see
 // who has it set up (Admin → Members). Each person can only ever mark themselves, and only admins can read it.
 const HOME_MARK_KEY = 'rsd_home_marked';
@@ -386,7 +488,16 @@ async function loadAll() {
   state.home = Object.fromEntries((hs.data || []).map((r) => [r.user_id, r]));
   state.settingsMissing = !!cfg.error;
   state.settings = Object.fromEntries((cfg.data || []).map((r) => [r.key, r.value]));
+  if (!ui.yearPicked) ui.year = curYear(); // open on the season being played now (Release 2.7: it can start before 1 January)
   state.rules = Object.fromEntries((rules.data || []).map((r) => [r.match_id, r.rules]));
+  // Release 2.7 (migration_release_2_7.sql): notifications. Before the SQL is run, none of it shows.
+  const [ps, psub, pp] = await Promise.all([sb.from('push_subscriptions').select('endpoint'), PUSH.current().catch(() => null),
+    isAdmin() ? sb.rpc('push_people') : Promise.resolve({ data: null })]);
+  state.pushMissing = !!ps.error;
+  const subKey = psub?.options?.applicationServerKey ? b64u(psub.options.applicationServerKey) : null;
+  state.pushSub = psub?.endpoint && (!subKey || subKey === pushKey()) ? psub.endpoint : null; // made with keys that have since been replaced: off until turned on again
+  if (state.pushSub && !ps.error && pushKey() && !(ps.data || []).some((r) => r.endpoint === state.pushSub)) savePushSub(psub); // this phone is on, but not on this account (yet)
+  state.pushPeople = pp.error || !pp.data ? null : Object.fromEntries(pp.data.map((r) => [r.user_id, r.devices || []]));
 }
 /* ------------------------------------------------- feature switches (Admin → Features) */
 const FEATURES = [
@@ -590,8 +701,13 @@ async function route(keepScroll = false) {
 window.addEventListener('hashchange', () => route());
 
 /* ------------------------------------------------------------ seasons (calendar years) */
-const curYear = () => new Date().getFullYear();
-const matchYear = (m) => parseInt(m.played_on.slice(0, 4), 10);
+const calYear = () => new Date().getFullYear();
+// A season ends on 31 December, or earlier if an admin closed it (Release 2.7): app_settings 'season_end_<year>' holds
+// its last day, and games after that count towards the next season.
+const seasonEnd = (y) => { const v = state.settings?.['season_end_' + y]; return /^\d{4}-\d{2}-\d{2}$/.test(v || '') ? v : null; };
+const curYear = () => (seasonEnd(calYear()) ? calYear() + 1 : calYear()); // the season being played now
+const seasonOver = (y) => y < curYear(); // awards are final and On Fire uses the longest run of the season
+const matchYear = (m) => { const y = parseInt(m.played_on.slice(0, 4), 10), e = seasonEnd(y); return e && m.played_on > e ? y + 1 : y; };
 function yearsAvailable() {
   const ys = new Set(state.matches.map(matchYear));
   ys.add(curYear());
@@ -600,7 +716,8 @@ function yearsAvailable() {
 function yearPicker() {
   if (!yearsAvailable().includes(ui.year)) ui.year = curYear();
   const note = ui.year < curYear()
-    ? `${ui.year} is an archived season. Everything starts fresh each 1 January.`
+    ? (seasonEnd(ui.year) ? `The ${ui.year} season was closed after ${fmtShort(seasonEnd(ui.year))}, so its awards are final. Later games count towards ${ui.year + 1}.` : `${ui.year} is an archived season. Everything starts fresh each 1 January.`)
+    : ui.year > calYear() ? `The ${ui.year} season has started: ${ui.year - 1} was closed after ${fmtShort(seasonEnd(ui.year - 1))}, so new games count towards ${ui.year}.`
     : `Games and stats run for the calendar year and start fresh each 1 January. Past seasons stay available here.`;
   return `<div class="years" role="group" aria-label="Season">${yearsAvailable().map((y) =>
     `<button class="${y === ui.year ? 'on' : ''}" data-act="year" data-y="${y}" aria-pressed="${y === ui.year}">${y}</button>`).join('')}</div>
@@ -627,7 +744,7 @@ function viewMatches() {
       <p>${isOrganiser() && ui.year === curYear() ? 'A fresh season. Draw the first teams of the year.' : 'Nothing was played this year.'}</p>
       ${isOrganiser() && ui.year === curYear() ? '<a class="btn" href="#/new">Draw teams</a>' : ''}</div>`;
   }
-  return `<h1>Matches</h1>${homeCard()}${bibsCard()}${picker}${monthGroups(list)}`;
+  return `<h1>Matches</h1>${homeCard()}${pushCard()}${bibsCard()}${picker}${monthGroups(list)}`;
 }
 
 /* ------------------------------------------------------------- matches by month */
@@ -1569,6 +1686,8 @@ function playerSummary(pid, year = null) {
   const s = { pid, games: g.length, w: 0, d: 0, l: 0, goals: 0, gf: 0, ga: 0, motm: 0, votes: 0, unbeaten: 0, clean: 0, screamers: 0, bicycles: 0, headers: 0, ownGoals: 0 };
   g.forEach((x) => { s[x.res.toLowerCase()]++; s.goals += x.goals; s.gf += x.f; s.ga += x.a; s.motm += x.motm ? 1 : 0; s.votes += x.votes; s.clean += x.a === 0 ? 1 : 0; s.screamers += x.screamer ? 1 : 0; s.bicycles += x.ga.includes('bicycle') ? 1 : 0; s.headers += x.ga.includes('header') ? 1 : 0; s.ownGoals += x.og; });
   for (const x of g) { if (x.res === 'L') break; s.unbeaten++; }
+  // Once a season is over, On Fire looks at the longest unbeaten run of the season, not the run at the end (Release 2.7)
+  if (year && seasonOver(year)) { let run = 0, best = 0; for (const x of [...g].reverse()) { run = x.res === 'L' ? 0 : run + 1; best = Math.max(best, run); } s.unbeaten = best; }
   s.winPct = s.games ? Math.round((s.w / s.games) * 100) : 0;
   s.gpg = s.games ? s.goals / s.games : 0;
   s.gfpg = s.games ? s.gf / s.games : 0;
@@ -1715,14 +1834,14 @@ function viewAwards() {
   const rows = awardResults(y);
   return `<a class="back" href="#/stats">← Stats</a>${previewNote('awards')}
   <h1>Awards</h1>${canSee('season_picture') || isAdmin() ? `<div class="btn-row award-actions">${canSee('season_picture') ? '<button class="btn ghost small" data-act="season-pic">📸 Season picture</button>' : ''}${isAdmin() ? '<a class="btn ghost small" href="#/awards/edit">Edit awards</a>' : ''}</div>` : ''}${yearPicker()}
-  <p class="muted small-text" style="margin:-6px 0 14px">Worked out from every finished game in ${y}. Ties share the award.${canSee('player_cards') ? ' Tap a name for their player card.' : ''}</p>
+  <p class="muted small-text" style="margin:-6px 0 14px">${seasonOver(y) ? `<b>Final awards</b> for the ${y} season.` : `Worked out from every finished game in ${y}.`} Ties share the award.${canSee('player_cards') ? ' Tap a name for their player card.' : ''}</p>
   ${rows.length ? `<div class="awards">${rows.map(({ a, holders, value, provisional }) => `<section class="card award">
     <div class="award-icon" aria-hidden="true">${icoHTML(a.icon)}</div>
     <div class="award-body"><h2>${esc(a.name)}${provisional ? '<span class="prov">Provisional</span>' : ''}</h2>
-      <p class="muted small-text">${esc(a.description)}${a.min_games ? ` Needs ${plural(a.min_games, 'game')}.` : ''}</p>
+      <p class="muted small-text">${esc(a.measure === 'unbeaten' && seasonOver(y) ? `${a.description.replace(/current /i, '')} The season is over, so this is the longest unbeaten run of the season.` : a.description)}${a.min_games ? ` Needs ${plural(a.min_games, 'game')}.` : ''}</p>
       ${holders.length ? `${holderList(holders)}<p class="award-val">${esc(MEASURES[a.measure].fmt(value))}</p>
         ${provisional ? `<p class="muted small-text" style="margin-top:4px">Nobody has ${plural(a.min_games, 'game')} yet, so this is the leader so far.</p>` : ''}`
-      : '<p class="award-none">Not won yet this season.</p>'}</div></section>`).join('')}</div>`
+      : `<p class="award-none">${seasonOver(y) ? 'Not won this season.' : 'Not won yet this season.'}</p>`}</div></section>`).join('')}</div>`
     : `<div class="card empty"><h2>No awards switched on</h2><p>${isAdmin() ? 'Switch some on in <a href="#/awards/edit">Edit awards</a>.' : 'An admin can switch awards on.'}</p></div>`}`;
 }
 
@@ -1765,7 +1884,7 @@ function viewAwardsEdit() {
 function seasonPicCard(y) {
   if (!canSee('season_picture')) return '';
   return `<section class="card">${previewNote('season_picture')}<h2>📸 Season picture</h2>
-    <p class="muted small-text">A picture of ${y}'s award winners, games and goals so far, ready for the group chat.</p>
+    <p class="muted small-text">A picture of ${y}'s award winners, games and goals ${seasonOver(y) ? 'for the whole season' : 'so far'}, ready for the group chat.</p>
     <div class="btn-row"><button class="btn wa" data-act="season-pic">Share picture</button><button class="btn ghost" data-act="season-pic-save">Save picture</button></div></section>`;
 }
 function seasonFacts(y) {
@@ -1793,7 +1912,7 @@ async function buildSeasonImage(y) {
   x.fillStyle = '#245f3b'; x.fillRect(0, 288, W, 6);
   x.textAlign = 'center'; x.fillStyle = '#fff';
   x.font = `700 84px ${D}`; x.fillText(fit(APP_NAME.toUpperCase(), W - 80), W / 2, 110);
-  x.fillStyle = '#ffd34d'; x.font = `700 60px ${D}`; x.fillText(`${y} SEASON AWARDS`, W / 2, 185);
+  x.fillStyle = '#ffd34d'; x.font = `700 60px ${D}`; x.fillText(`${y} ${seasonOver(y) ? 'FINAL' : 'SEASON'} AWARDS`, W / 2, 185);
   x.fillStyle = '#fff'; x.font = `600 34px ${B}`;
   x.fillText(`${plural(f.games, 'game')} · ${plural(f.goals, 'goal')} · ${plural(f.players, 'player')}`, W / 2, 252);
   if (!f.rows.length) {
@@ -1840,6 +1959,7 @@ function viewMe() {
     <p class="muted small-text" style="margin:10px 0 0">Shown on the pitch and in the stats. Changing it updates your past games too.</p>
   </form></section>
   ${canSee('player_cards') && myPlayer() ? `<section class="card"><h2>Your player card</h2><p class="muted small-text">Form, win rate, goals, best teammate and nemesis${canSee('awards') ? ', plus any awards you hold' : ''}.</p><a class="btn block" href="#/player/${myPlayer().id}">See your player card</a></section>` : ''}
+  ${pushProfileCard()}
   ${homeHowTo()}
   <section class="card"><p style="margin:0 0 12px">Signed in as <b>${esc(p.email || '@' + p.github_username)}</b></p>
     <button class="btn ghost block" data-act="signout">Sign out</button></section>`;
@@ -1876,6 +1996,20 @@ function mergePanel() {
 
 /* --------------------------------------------------------------- view: admin */
 // A section that folds away: tap the heading to open or close it. Remembered while the app is open.
+// Admin → Season (Release 2.7): close this year's season once its last game is in, or reopen it.
+function seasonFold() {
+  if (state.settingsMissing) return '';
+  const cy = calYear(), end = seasonEnd(cy);
+  const unscored = state.matches.filter((m) => m.status !== 'completed' && m.played_on.startsWith(String(cy)) && m.played_on <= (end || today())).length;
+  const body = end
+    ? `<p class="small-text" style="margin-top:0">The ${cy} season was closed after ${esc(fmtShort(end))}. Its awards and season picture are final, and <b>On Fire</b> went to the longest unbeaten run of the season. Games after that count towards ${cy + 1}.</p>
+       <button class="btn ghost" data-act="season-reopen" data-y="${cy}">Reopen the ${cy} season</button>`
+    : `<p class="muted small-text" style="margin-top:0">Once the last game of the year has its final score, close the season. Its awards and season picture become final, <b>On Fire</b> goes to the longest unbeaten run of the season, and any game after today counts towards ${cy + 1}. If you don't, the season closes itself on 31 December.</p>
+       ${unscored ? `<p class="small-text warn-note">${plural(unscored, 'game')} this year ${unscored === 1 ? 'still needs' : 'still need'} a final score.</p>` : ''}
+       <button class="btn" data-act="season-close" data-y="${cy}">Close the ${cy} season</button>`;
+  return fold('season', 'Season', esc(end ? `${cy} closed` : `${cy} open`), body);
+}
+
 function fold(key, title, meta, body, forceOpen = false) {
   const open = forceOpen || ui.fold.has(key);
   return `<details class="card fold" data-fold="${key}" ${open ? 'open' : ''}>
@@ -1915,7 +2049,7 @@ function viewAdmin() {
     ${seenSummary}
     <p class="muted small-text">Organisers can draw teams and add guests. Any organiser can enter a game's final score. On games they drew, they can also correct the score, fill in goals, run the vote and delete the game until the score is in. Admins can do all of that on every game, and manage members.</p>
     <ul class="plist">
-    ${members.map((p) => `<li class="wrap">${disc({ name: pName(p), avatar_url: p.avatar_url })}<div class="who">${esc(pName(p))}<small>${esc(handle(p))}${p.is_admin ? ' · admin' : p.can_organise ? ' · can draw teams' : ''}${p.id === me ? ' · you' : ''}</small>${state.homeMissing ? '' : homeTag(p)}${state.seen ? seenTag(p) : ''}</div>
+    ${members.map((p) => `<li class="wrap">${disc({ name: pName(p), avatar_url: p.avatar_url })}<div class="who">${esc(pName(p))}<small>${esc(handle(p))}${p.is_admin ? ' · admin' : p.can_organise ? ' · can draw teams' : ''}${p.id === me ? ' · you' : ''}</small>${state.homeMissing ? '' : homeTag(p)}${state.seen ? seenTag(p) : ''}${pushTag(p)}</div>
       ${p.id === me ? '' : `<div class="acts">
         ${p.is_admin ? '' : `<button class="btn ghost small" data-act="toggle-organiser" data-id="${p.id}" data-v="${p.can_organise ? 0 : 1}">${p.can_organise ? 'Stop drawing teams' : 'Let them draw teams'}</button>`}
         <button class="btn ghost small" data-act="toggle-admin" data-id="${p.id}" data-v="${p.is_admin ? 0 : 1}">${p.is_admin ? 'Remove admin' : 'Make admin'}</button>
@@ -1935,6 +2069,8 @@ function viewAdmin() {
     <ul class="plist">${FEATURES.map(([k, name, desc]) => `<li class="wrap feature-row"><div class="who">${name} <span class="badge ${featureLive(k) ? 'win' : ''}">${featureLive(k) ? 'Live' : 'Admins only'}</span><small>${esc(desc)}</small></div>
       <div class="acts"><button class="btn ${featureLive(k) ? 'ghost' : ''} small" data-act="feature" data-k="${k}" data-v="${featureLive(k) ? 0 : 1}" ${state.featuresMissing ? 'disabled' : ''}>${featureLive(k) ? 'Hide from players' : 'Set live'}</button>
       ${k === 'awards' ? '<a class="btn ghost small" href="#/awards/edit">Edit awards</a>' : ''}</div></li>`).join('')}</ul>`)}
+  ${seasonFold()}
+  ${notifyFold()}
   ${teamsFold()}
   ${fold('rules', 'Draw rules', esc(rulesVis() === 'organisers' ? 'Organisers and admins' : RULES_VIS[rulesVis()][0]), `    <p class="muted small-text">Who can see a game's draw rules (like "Ben and Tom play apart") on the game page once the teams are saved. Organisers always see them while drawing.</p>
     ${state.settingsMissing ? '<p class="small-text warn-note">This setting needs a quick database update: run <b>supabase/migration_rules_visibility.sql</b> in the Supabase SQL editor. Until then everyone can see them, as before.</p>' : ''}
@@ -1969,6 +2105,59 @@ const actions = {
       route(true);
     });
   },
+  async 'push-on'(el) {
+    await busy(el, async () => {
+      const sub = await PUSH.on(pushKey());
+      await savePushSub(sub);
+      state.pushSub = sub?.endpoint || null;
+      toast('Notifications are on for this phone');
+      await route(true);
+    });
+  },
+  async 'push-off'(el) {
+    await busy(el, async () => {
+      const sub = await PUSH.off();
+      if (sub?.endpoint) await sb.rpc('delete_push_subscription', { p_endpoint: sub.endpoint });
+      state.pushSub = null;
+      toast('Notifications are off for this phone');
+      await route(true);
+    });
+  },
+  'push-later'() { try { localStorage.setItem(PUSH_LATER, String(Date.now() + 30 * 864e5)); } catch { /* shows again next time */ } toast('Hidden for now. You can turn them on in your profile any time'); route(true); },
+  async 'push-test'(el) {
+    await busy(el, async () => {
+      if (pushStatus() !== 'on') throw new Error('Turn notifications on for this phone first (Profile → Notifications)');
+      const { data, error } = await sb.functions.invoke('push', { body: { kind: 'test' } });
+      if (error) throw new Error('The push function isn\'t answering. Has it been added in Supabase (RELEASE-2.7.md)?');
+      if (data?.error) throw new Error(data.error);
+      toast(data?.sent ? 'Sent. It should arrive in a few seconds' : 'Nothing was sent: this phone isn\'t on your account yet. Turn notifications off and on again.', !data?.sent);
+    });
+  },
+  async 'notify-set'(el) {
+    await busy(el, async () => {
+      const { error } = await sb.rpc('set_notify', { p_key: el.dataset.k, p_value: el.dataset.v });
+      if (error) throw error;
+      toast(el.dataset.k === 'notify_live' ? (el.dataset.v === 'on' ? 'Notifications are live' : 'Notifications are off') : 'Saved');
+      await refresh();
+    });
+  },
+  async 'push-keys-make'(el) {
+    if (pushKey() && !confirm('Make new keys? Every phone that has notifications on will need to turn them on again, and you\'ll need to put the new keys into Supabase.')) return;
+    await busy(el, async () => {
+      const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+      const pub = b64u(await crypto.subtle.exportKey('raw', pair.publicKey)), priv = (await crypto.subtle.exportKey('jwk', pair.privateKey)).d;
+      const { error } = await sb.rpc('set_notify', { p_key: 'push_public_key', p_value: pub });
+      if (error) throw error;
+      ui.pushKeys = { pub, priv };
+      ui.fold.add('notify');
+      await refresh();
+    });
+  },
+  async 'push-keys-copy'() {
+    const k = ui.pushKeys; if (!k) return;
+    try { await navigator.clipboard.writeText(`VAPID_PUBLIC_KEY\n${k.pub}\n\nVAPID_PRIVATE_KEY\n${k.priv}\n`); toast('Copied'); } catch { toast('Couldn\'t copy: select each box and copy it', true); }
+  },
+  'push-keys-done'() { if (confirm('Have you put both keys into Supabase? The private key can\'t be shown again.')) { ui.pushKeys = null; route(true); } },
   'home-later'() { setHomeHidden(); toast('Hidden for now. The steps are in your profile any time'); route(true); },
   'home-tab'(el) { ui.homeTab = el.dataset.v; route(true); },
   async 'copy-home-nudge'() {
@@ -2073,6 +2262,7 @@ const actions = {
       ui.style.draft = freshStyle();
       await loadAll();
       toast('Game saved');
+      pushNotify('teams_out', id);
       location.hash = '#/match/' + id;
     });
   },
@@ -2152,7 +2342,29 @@ const actions = {
     }
     toast('Copied. Paste it into your chat');
   },
-  year(el) { ui.year = +el.dataset.y; route(true); },
+  async 'season-close'(el) {
+    const y = +el.dataset.y;
+    if (!confirm(`Close the ${y} season today? Its awards and season picture become final, and any game after today counts towards ${y + 1}. You can reopen it if you need to.`)) return;
+    await busy(el, async () => {
+      const { error } = await sb.rpc('set_season_end', { p_year: y, p_last_day: today() });
+      if (error) throw /set_season_end/.test(error.message || '') ? new Error('Closing a season needs a quick database update: run supabase/migration_release_2_7.sql') : error;
+      ui.yearPicked = false; // move on to the new season
+      toast(`${y} season closed: its awards are final`);
+      await refresh();
+    });
+  },
+  async 'season-reopen'(el) {
+    const y = +el.dataset.y;
+    if (!confirm(`Reopen the ${y} season? Its awards stop being final, and any games played since it closed count towards ${y} again.`)) return;
+    await busy(el, async () => {
+      const { error } = await sb.rpc('set_season_end', { p_year: y, p_last_day: null });
+      if (error) throw error;
+      ui.yearPicked = false;
+      toast(`${y} season reopened`);
+      await refresh();
+    });
+  },
+  year(el) { ui.year = +el.dataset.y; ui.yearPicked = true; route(true); },
   'open-fold'(el) { ui.fold.add(el.dataset.k); },
   async feature(el) {
     const k = el.dataset.k, on = el.dataset.v === '1';
@@ -2403,6 +2615,7 @@ const actions = {
       const { error } = await sb.rpc('set_score', { p_match: el.dataset.m, p_a: a, p_b: b });
       if (error) throw error;
       toast('Score saved');
+      pushNotify('full_time', el.dataset.m);
       await refresh();
     });
   },
@@ -2550,6 +2763,7 @@ const actions = {
       delete ui.choice[el.dataset.m];
       toast('Vote recorded');
       await refresh();
+      if (state.matches.find((x) => x.id === el.dataset.m)?.motm_closed) pushNotify('motm_result', el.dataset.m); // the last vote closed it
     });
   },
   async 'toggle-vote'(el) {
@@ -2559,6 +2773,7 @@ const actions = {
       const { data, error } = await sb.from('matches').update({ motm_closed: closed }).eq('id', el.dataset.m).select('id');
       if (error) throw error;
       if (!data?.length) throw new Error('Only the organiser who drew this game (or an admin) can change voting');
+      if (closed) pushNotify('motm_result', el.dataset.m);
       await refresh();
     });
   },
